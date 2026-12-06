@@ -1,0 +1,20 @@
+name: jsonapi
+version: 0.1.0
+
+authors:
+  - Sean Beck <spbeck@gmail.com>
+
+description: |
+  Framework-agnostic JSON:API v1.1 serializer, deserializer, query parser, error builder, and content-negotiation HTTP::Handler for Crystal.
+
+repository: https://github.com/spcbeck/jsonapi-crystal
+documentation: https://spcbeck.github.io/jsonapi-crystal/
+
+crystal: '>= 1.16.0, < 2.0.0'
+
+license: MIT
+
+development_dependencies:
+  ameba:
+    github: crystal-ameba/ameba
+    version: ~> 1.7.0

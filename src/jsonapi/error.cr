@@ -1,0 +1,236 @@
+require "http"
+require "json"
+require "./links"
+require "./version"
+
+module JSONAPI
+  # Identifies the request origin of an error (`pointer`, `parameter`, or `header`).
+  struct ErrorSource
+    getter pointer : String?
+    getter parameter : String?
+    getter header : String?
+
+    def initialize(
+      @pointer : String? = nil,
+      @parameter : String? = nil,
+      @header : String? = nil,
+    )
+    end
+
+    def empty? : Bool
+      @pointer.nil? && @parameter.nil? && @header.nil?
+    end
+
+    def to_json(json : JSON::Builder) : Nil
+      json.object do
+        if ptr = @pointer
+          json.field("pointer", ptr)
+        end
+        if param = @parameter
+          json.field("parameter", param)
+        end
+        if hdr = @header
+          json.field("header", hdr)
+        end
+      end
+    end
+  end
+
+  # Spec-compliant JSON:API v1.1 error object.
+  struct ErrorObject
+    getter id : String?
+    getter status : String?
+    getter code : String?
+    getter title : String?
+    getter detail : String?
+    getter source : ErrorSource?
+    getter links : Links?
+    getter meta : Meta?
+
+    def initialize(
+      @id : String? = nil,
+      status : (String | Int32 | HTTP::Status)? = nil,
+      @code : String? = nil,
+      @title : String? = nil,
+      @detail : String? = nil,
+      @source : ErrorSource? = nil,
+      @links : Links? = nil,
+      @meta : Meta? = nil,
+    )
+      @status = case status
+                when HTTP::Status then status.code.to_s
+                when Int32        then status.to_s
+                else                   status
+                end
+    end
+
+    def to_json(json : JSON::Builder) : Nil
+      json.object do
+        write_scalar_fields(json)
+        write_structured_fields(json)
+      end
+    end
+
+    private def write_scalar_fields(json : JSON::Builder) : Nil
+      write_optional(json, "id", @id)
+      write_optional(json, "status", @status)
+      write_optional(json, "code", @code)
+      write_optional(json, "title", @title)
+      write_optional(json, "detail", @detail)
+    end
+
+    private def write_optional(json : JSON::Builder, key : String, value : String?) : Nil
+      json.field(key, value) if value
+    end
+
+    private def write_structured_fields(json : JSON::Builder) : Nil
+      if source = @source
+        json.field("source") { source.to_json(json) } unless source.empty?
+      end
+      if links = @links
+        json.field("links") { LinksWriter.write(json, links) } unless links.empty?
+      end
+      if meta = @meta
+        json.field("meta") { meta.to_json(json) } unless meta.empty?
+      end
+    end
+  end
+
+  # Top-level JSON:API v1.1 error response document.
+  struct ErrorDocument
+    getter errors : Array(ErrorObject)
+    getter? include_version : Bool
+    getter links : Links?
+    getter meta : Meta?
+
+    def initialize(
+      @errors : Array(ErrorObject),
+      @include_version : Bool = true,
+      @links : Links? = nil,
+      @meta : Meta? = nil,
+    )
+    end
+
+    def to_json(json : JSON::Builder) : Nil
+      json.object do
+        if @include_version
+          json.field("jsonapi") do
+            json.object { json.field("version", SPEC_VERSION) }
+          end
+        end
+        json.field("errors") do
+          json.array do
+            @errors.each(&.to_json(json))
+          end
+        end
+        if links = @links
+          json.field("links") { LinksWriter.write(json, links) } unless links.empty?
+        end
+        if meta = @meta
+          json.field("meta") { meta.to_json(json) } unless meta.empty?
+        end
+      end
+    end
+
+    def to_json(io : IO) : Nil
+      JSON.build(io) { |builder| to_json(builder) }
+    end
+
+    def to_json : String
+      String.build { |io| to_json(io) }
+    end
+  end
+
+  # Base exception carrying structured JSON:API errors and an HTTP status code.
+  class Error < Exception
+    getter errors : Array(ErrorObject)
+    getter http_status : HTTP::Status
+
+    def initialize(
+      @errors : Array(ErrorObject),
+      @http_status : HTTP::Status = HTTP::Status::BAD_REQUEST,
+      message : String? = nil,
+    )
+      super(message || @errors.first?.try { |err| err.detail || err.title } || "JSON:API error")
+    end
+
+    def initialize(
+      error : ErrorObject,
+      http_status : HTTP::Status = HTTP::Status::BAD_REQUEST,
+    )
+      initialize([error], http_status, error.detail || error.title)
+    end
+
+    def to_document(include_version : Bool = true) : ErrorDocument
+      ErrorDocument.new(@errors, include_version: include_version)
+    end
+  end
+
+  # Raised when query parameter parsing or allowlist validation fails (`400 Bad Request`).
+  class QueryParamError < Error
+    def initialize(errors : Array(ErrorObject))
+      super(errors, HTTP::Status::BAD_REQUEST)
+    end
+
+    def initialize(detail : String, parameter : String? = nil, code : String = "invalid_query_parameter")
+      source = parameter ? ErrorSource.new(parameter: parameter) : nil
+      err = ErrorObject.new(
+        status: HTTP::Status::BAD_REQUEST,
+        code: code,
+        title: "Invalid Query Parameter",
+        detail: detail,
+        source: source,
+      )
+      super([err], HTTP::Status::BAD_REQUEST, detail)
+    end
+  end
+
+  # Raised when request payload deserialization or schema validation fails (`400`, `409`, `422`).
+  class DeserializationError < Error
+    def initialize(
+      detail : String,
+      pointer : String? = nil,
+      http_status : HTTP::Status = HTTP::Status::BAD_REQUEST,
+      code : String = "invalid_payload",
+      title : String = "Invalid Request Payload",
+    )
+      source = pointer ? ErrorSource.new(pointer: pointer) : nil
+      err = ErrorObject.new(
+        status: http_status,
+        code: code,
+        title: title,
+        detail: detail,
+        source: source,
+      )
+      super([err], http_status, detail)
+    end
+  end
+
+  # Raised when a request `Content-Type` violates JSON:API v1.1 §6.2 (`415 Unsupported Media Type`).
+  class MediaTypeError < Error
+    def initialize(detail : String = "Content-Type must be #{MEDIA_TYPE} without unsupported parameters")
+      err = ErrorObject.new(
+        status: HTTP::Status::UNSUPPORTED_MEDIA_TYPE,
+        code: "unsupported_media_type",
+        title: "Unsupported Media Type",
+        detail: detail,
+        source: ErrorSource.new(header: "Content-Type"),
+      )
+      super([err], HTTP::Status::UNSUPPORTED_MEDIA_TYPE, detail)
+    end
+  end
+
+  # Raised when an `Accept` header rejects `application/vnd.api+json` (`406 Not Acceptable`).
+  class NotAcceptableError < Error
+    def initialize(detail : String = "Accept header rejects #{MEDIA_TYPE}")
+      err = ErrorObject.new(
+        status: HTTP::Status::NOT_ACCEPTABLE,
+        code: "not_acceptable",
+        title: "Not Acceptable",
+        detail: detail,
+        source: ErrorSource.new(header: "Accept"),
+      )
+      super([err], HTTP::Status::NOT_ACCEPTABLE, detail)
+    end
+  end
+end
