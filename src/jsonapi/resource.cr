@@ -9,6 +9,12 @@ module JSONAPI
     abstract def jsonapi_type : String
     abstract def jsonapi_id : String
 
+    # Returns `true` when this instance represents a full resource eligible for `included`
+    # compound documents (overridden to `false` by `JSONAPI::ResourceRef`).
+    def jsonapi_includable? : Bool
+      true
+    end
+
     macro included
       JSONAPI_ATTRS = [] of {String, String}
       JSONAPI_RELS  = [] of {String, String, Symbol}
@@ -231,16 +237,35 @@ module JSONAPI
     end
   end
 
+  # Lightweight resource identifier (`type` + `id` + optional `meta`) for emitting
+  # JSON:API relationship linkage without loading or joining the target resource.
+  #
+  # When included in a relationship (`has_one` / `has_many`), it writes `{ "type": ..., "id": ... }`
+  # linkage while `IncludeCollector` skips it from top-level `"included"` unless a full
+  # `Resource` with the same `{type, id}` is also present.
+  struct ResourceRef
+    include Resource
+
+    getter jsonapi_type : String
+    getter jsonapi_id : String
+    getter jsonapi_meta : Meta?
+
+    def initialize(@jsonapi_type : String, id : String | Int, @jsonapi_meta : Meta? = nil)
+      @jsonapi_id = id.to_s
+    end
+
+    def jsonapi_includable? : Bool
+      false
+    end
+  end
+
   # :nodoc:
   module RelationshipWriter
     def self.write_to_one(json : JSON::Builder, target : Resource?) : Nil
       json.object do
         json.field("data") do
           if target
-            json.object do
-              json.field("type", target.jsonapi_type)
-              json.field("id", target.jsonapi_id)
-            end
+            write_identifier(json, target)
           else
             json.null
           end
@@ -252,12 +277,19 @@ module JSONAPI
       json.object do
         json.field("data") do
           json.array do
-            targets.try(&.each do |item|
-              json.object do
-                json.field("type", item.jsonapi_type)
-                json.field("id", item.jsonapi_id)
-              end
-            end)
+            targets.try(&.each { |item| write_identifier(json, item) })
+          end
+        end
+      end
+    end
+
+    private def self.write_identifier(json : JSON::Builder, target : Resource) : Nil
+      json.object do
+        json.field("type", target.jsonapi_type)
+        json.field("id", target.jsonapi_id)
+        if target.is_a?(ResourceRef)
+          if meta = target.jsonapi_meta
+            json.field("meta") { meta.to_json(json) } unless meta.empty?
           end
         end
       end

@@ -46,18 +46,19 @@ class ArticleResource
   getter id : Int32
   getter title : String
   getter status : String
-  getter author : AuthorResource?
-  getter comments : Array(CommentResource)
+  getter author : JSONAPI::Resource?
+  getter comments : Array(JSONAPI::Resource)
   getter self_link : String?
 
   def initialize(
     @id : Int32,
     @title : String,
     @status : String = "published",
-    @author : AuthorResource? = nil,
-    @comments : Array(CommentResource) = [] of CommentResource,
+    @author : JSONAPI::Resource? = nil,
+    comments : Array(CommentResource) | Array(JSONAPI::Resource) = [] of JSONAPI::Resource,
     @self_link : String? = nil,
   )
+    @comments = comments.map { |item| item.as(JSONAPI::Resource) }
   end
 
   def jsonapi_links : JSONAPI::Links?

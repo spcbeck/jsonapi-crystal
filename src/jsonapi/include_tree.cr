@@ -53,11 +53,13 @@ module JSONAPI
 
     # Marks a primary document resource as already present in `data` so it is not duplicated in `included`.
     def mark_primary(resource : Resource) : Nil
+      return unless resource.jsonapi_includable?
       @seen << {resource.jsonapi_type, resource.jsonapi_id}
     end
 
     # Queues `resource` for serialization inside `included` if not already emitted/seen.
     def enqueue(resource : Resource, subtree : IncludeTree) : Nil
+      return unless resource.jsonapi_includable?
       key = {resource.jsonapi_type, resource.jsonapi_id}
       return if @seen.includes?(key)
 

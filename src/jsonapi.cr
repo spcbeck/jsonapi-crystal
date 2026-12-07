@@ -10,6 +10,11 @@ require "./jsonapi/media_type_handler"
 
 # Framework-agnostic JSON:API v1.1 (`application/vnd.api+json`) toolkit for Crystal.
 module JSONAPI
+  # Creates a lightweight `ResourceRef` for relationship linkage without loading the full target resource.
+  def self.ref(type : String, id : String | Int, meta : Meta? = nil) : ResourceRef
+    ResourceRef.new(type, id, meta)
+  end
+
   # Serializes a `Resource`, collection, or `nil` into a JSON:API v1.1 `String`.
   def self.serialize(
     data : (Resource | Enumerable(Resource))?,

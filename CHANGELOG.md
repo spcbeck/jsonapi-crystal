@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-07
+
+### Added
+
+- `JSONAPI::ResourceRef` and `JSONAPI.ref(type, id, meta:)` for emitting relationship linkage without joining or loading target resources.
+- `JSONAPI::Resource#jsonapi_includable?` hook so non-includable refs are omitted from compound `"included"` arrays without blocking full resources sharing the same `{type, id}`.
+
 ## [0.1.0] - 2026-12-06
 
 ### Added

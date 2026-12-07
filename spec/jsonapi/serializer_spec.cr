@@ -85,4 +85,31 @@ describe JSONAPI::Serializer do
     coll_doc = JSON.parse(JSONAPI.serialize([a1, a2]))
     coll_doc["data"].as_a.map(&.["id"].as_s).should eq(["1", "2"])
   end
+
+  it "emits linkage via JSONAPI::ResourceRef without including hollow stubs or poisoning deduplication" do
+    ref_author = JSONAPI.ref("people", 9)
+    ref_tag = JSONAPI.ref("tags", 42, meta: {"weight" => JSON::Any.new(1_i64)})
+    article = ArticleResource.new(
+      1,
+      "No-Join Linkage",
+      author: ref_author,
+      comments: [ref_tag] of JSONAPI::Resource,
+    )
+
+    doc = JSON.parse(JSONAPI.serialize(article, includes: ["author", "comments"]))
+    doc["data"]["relationships"]["author"]["data"].should eq(JSON.parse(%({"type":"people","id":"9"})))
+    doc["data"]["relationships"]["comments"]["data"].should eq(JSON.parse(%([{"type":"tags","id":"42","meta":{"weight":1}}])))
+    doc["included"]?.should be_nil
+
+    # ResourceRef for people:9 on article 1 must not block full AuthorResource(9) on article 2
+    full_author = AuthorResource.new(9, "Dan", "Gebhardt")
+    article_with_full = ArticleResource.new(2, "With Author", author: full_author)
+    mixed = JSON.parse(JSONAPI.serialize([article, article_with_full], includes: ["author"]))
+    mixed["included"].as_a.size.should eq(1)
+    mixed["included"][0]["attributes"]["full-name"].as_s.should eq("Dan Gebhardt")
+
+    # Serializing ResourceRef directly as primary data (e.g. /relationships/*)
+    rel_doc = JSON.parse(JSONAPI.serialize(ref_tag))
+    rel_doc["data"].should eq(JSON.parse(%({"type":"tags","id":"42","meta":{"weight":1}})))
+  end
 end

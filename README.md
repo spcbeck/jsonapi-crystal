@@ -24,7 +24,7 @@ Add `jsonapi` to your `shard.yml`:
 dependencies:
   jsonapi:
     github: spcbeck/jsonapi-crystal
-    version: ~> 0.1.0
+    version: ~> 0.2.0
 ```
 
 Run `shards install`, then `require "jsonapi"`.
@@ -110,7 +110,19 @@ attrs = input.attributes_as(ArticleAttrs)
 author_id = input.relationship_id("author")
 ```
 
-### 4. Full-Stack `HTTP::Server` (Vite + StaticAssets + JSON:API)
+### 4. No-ORM Relationship Linkage (`JSONAPI::ResourceRef`)
+
+Emit `relationships` linkage (`{"type": "people", "id": "9"}`) from foreign-key columns without joining or loading the full target row unless `?include=` requests it:
+
+```crystal
+author = query.include?("author") ? load_author(row.author_id) : JSONAPI.ref("people", row.author_id)
+article = ArticleResource.new(row, author: author)
+JSONAPI.render(context, article, query: query)
+```
+
+`JSONAPI::ResourceRef` satisfies `JSONAPI::Resource`, emits `{type, id}` (plus optional `meta`) in `relationships`, and is skipped by `included` deduplication so full resources are never shadowed.
+
+### 5. Full-Stack `HTTP::Server` (Vite + StaticAssets + JSON:API)
 
 ```crystal
 require "http/server"
