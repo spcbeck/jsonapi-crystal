@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions & Ideas (GitHub Discussions)
+    url: https://github.com/spcbeck/jsonapi-crystal/discussions
+    about: Ask questions, share examples, or discuss API ideas before opening an issue.

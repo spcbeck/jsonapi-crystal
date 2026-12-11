@@ -1,0 +1,26 @@
+name: Bug Report
+description: Report a bug or JSON:API spec discrepancy in jsonapi-crystal
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected JSON:API output or error behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Resource class definition, sample payload/query, and observed output.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Environment
+      placeholder: e.g. Crystal 1.22.3, jsonapi-crystal 0.3.0, macOS/Linux
+    validations:
+      required: true

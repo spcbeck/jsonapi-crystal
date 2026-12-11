@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or JSON:API capability for jsonapi-crystal
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Spec Section
+      description: Which JSON:API v1.1 feature or ergonomic improvement does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: How should the Crystal DSL, serializer, or deserializer API behave?
+    validations:
+      required: true

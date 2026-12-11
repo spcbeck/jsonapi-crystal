@@ -170,6 +170,19 @@ server = HTTP::Server.new([
 end
 ```
 
+## Development & Testing
+
+```sh
+shards install
+crystal spec --order=random
+crystal tool format --check
+ameba
+```
+
+## Contributing
+
+Contributions and questions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, JSON:API v1.1 conventions, and pull request guidelines, read our [Code of Conduct](CODE_OF_CONDUCT.md), or join [GitHub Discussions](https://github.com/spcbeck/jsonapi-crystal/discussions).
+
 ## License
 
 [MIT](LICENSE)
