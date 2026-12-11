@@ -11,7 +11,10 @@ module JSONAPI
     ALLOWED_PARAMETERS = Set{"ext", "profile"}
     BODY_METHODS       = Set{"POST", "PATCH", "PUT"}
 
+    # Path prefix guarded by JSON:API content negotiation (defaults to `"/api"`).
     getter prefix : String
+
+    # Whether responses automatically receive `Content-Type: application/vnd.api+json`. Defaults to `true`.
     getter? set_response_content_type : Bool
 
     def initialize(

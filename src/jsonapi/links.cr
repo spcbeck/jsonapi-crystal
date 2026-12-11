@@ -9,9 +9,16 @@ module JSONAPI
 
   # Top-level JSON:API v1.1 implementation metadata (`version`, `ext`, `profile`, `meta`).
   struct JsonApiObject
+    # Implemented JSON:API specification version (defaults to `"1.1"`).
     getter version : String?
+
+    # URIs of JSON:API extensions applied to the document.
     getter ext : Array(String)?
+
+    # URIs of JSON:API profiles applied to the document.
     getter profile : Array(String)?
+
+    # Non-standard meta information about the JSON:API implementation.
     getter meta : Meta?
 
     def initialize(
@@ -87,12 +94,25 @@ module JSONAPI
 
   # Full JSON:API v1.1 link object with optional metadata attributes.
   class LinkObject
+    # URI-reference target for this link.
     getter href : String
+
+    # Link relation type.
     getter rel : String?
+
+    # Link describing the target resource (string URI or nested `LinkObject`).
     getter describedby : Link
+
+    # Human-readable label for the link destination.
     getter title : String?
+
+    # Expected media type of the link target.
     getter type : String?
+
+    # Language tag(s) of the link target.
     getter hreflang : (String | Array(String))?
+
+    # Non-standard meta information for this link.
     getter meta : Meta?
 
     def initialize(

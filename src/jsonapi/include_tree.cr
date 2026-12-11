@@ -2,8 +2,7 @@ module JSONAPI
   module Resource
   end
 
-  # Tree representation of JSON:API `include` paths (e.g. `author`, `comments.author`)
-  # used to drive nested compound document serialization.
+  # :nodoc:
   class IncludeTree
     EMPTY = new
 
@@ -44,7 +43,7 @@ module JSONAPI
     end
   end
 
-  # Deduplicates compound-document included resources by `{type, id}` and guards against cycles.
+  # :nodoc:
   class IncludeCollector
     private record PendingInclude, resource : Resource, tree : IncludeTree
 

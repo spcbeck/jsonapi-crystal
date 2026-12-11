@@ -7,8 +7,13 @@ module JSONAPI
 
   # Parsed relationship entry from an incoming `POST`/`PATCH` document or linkage payload.
   struct RelationshipInput
+    # Returns `true` for a to-one relationship, `false` for to-many.
     getter? single : Bool
+
+    # Parsed identifier for to-one relationships.
     getter identifier : ResourceIdentifier?
+
+    # Parsed identifiers for to-many relationships.
     getter identifiers : Array(ResourceIdentifier)
 
     def initialize(
@@ -55,10 +60,19 @@ module JSONAPI
 
   # Validated input resource extracted from an incoming JSON:API request body.
   struct ResourceInput
+    # Incoming resource `type` string.
     getter type : String
+
+    # Incoming resource `id` string, if supplied.
     getter id : String?
+
+    # Incoming v1.1 local identifier (`lid`), if supplied.
     getter lid : String?
+
+    # Parsed incoming relationships keyed by relationship name.
     getter relationships : Hash(String, RelationshipInput)
+
+    # Raw JSON object slice captured for `"attributes"` during single-pass pull parsing.
     getter raw_attributes : String?
 
     @attributes_store : LazyAttributes

@@ -23,13 +23,25 @@ module JSONAPI
   # Parses and validates JSON:API query parameters: `include`, `fields[...]`, `sort`,
   # `filter[...]`, `page[...]`, and tracks non-standard/reserved top-level parameters.
   class QueryParams
+    # Pattern matching JSON:API §9.5 reserved all-lowercase parameter names.
     RESERVED_PARAM_PATTERN = /\A[a-z]+\z/
 
+    # Parsed comma-separated relationship paths from `?include=...`.
     getter includes : Array(String)
+
+    # Parsed sparse fieldsets keyed by resource type from `?fields[type]=...`.
     getter fields : Hash(String, Array(String))
+
+    # Parsed sort clauses in precedence order from `?sort=...`.
     getter sort : Array(SortField)
+
+    # Parsed `?filter[key]=value` pairs.
     getter filter : Hash(String, String)
+
+    # Parsed `?page[key]=value` pairs (e.g. `"number"`, `"size"`, `"cursor"`).
     getter page : Hash(String, String)
+
+    # Non-standard top-level query parameter names present on the request.
     getter unknown_params : Array(String)
 
     def initialize(

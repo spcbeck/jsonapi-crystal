@@ -4,19 +4,11 @@
 [![Docs](https://img.shields.io/badge/docs-github%20pages-blue)](https://spcbeck.github.io/jsonapi-crystal/)
 [![License](https://img.shields.io/github/license/spcbeck/jsonapi-crystal)](LICENSE)
 
-Framework-agnostic [**JSON:API v1.1**](https://jsonapi.org/format/) (`application/vnd.api+json`) toolkit for Crystal (`>= 1.16.0`) with **zero runtime dependencies**.
+Zero-dependency [**JSON:API v1.1**](https://jsonapi.org/format/) (`application/vnd.api+json`) serializer, single-pass deserializer, query validator, and `HTTP::Handler` toolkit for Crystal (`>= 1.16.0`), built without requiring an ORM.
 
-Pairs cleanly with [`vite-crystal`](https://github.com/spcbeck/vite-crystal), [`vite-plugin-crystal`](https://github.com/spcbeck/vite-plugin-crystal), [`static-assets`](https://github.com/spcbeck/static-assets), [`http-security`](https://github.com/spcbeck/http-security), and [`@spbeck/fetch-jsonapi`](https://github.com/spcbeck/fetch-jsonapi) in a single `HTTP::Server` stack.
+Pairs cleanly with [`vite-crystal`](https://github.com/spcbeck/vite-crystal), [`static-assets`](https://github.com/spcbeck/static-assets), [`http-security`](https://github.com/spcbeck/http-security), and [`@spbeck/fetch-jsonapi`](https://github.com/spcbeck/fetch-jsonapi).
 
-## Features
-
-- **Declarative `JSONAPI::Resource` DSL:** `jsonapi_type`, `jsonapi_id`, `jsonapi_lid`, `jsonapi_attributes`, custom `jsonapi_attribute` keys/blocks, `jsonapi_has_one`, `jsonapi_has_many`, `JSONAPI::Relationship` (`links`/`meta`/links-only), and per-relationship hooks.
-- **Streaming `JSON::Builder` serializer:** Emits JSON:API v1.1 documents (`jsonapi` object with `version`, `ext`, `profile`, `meta`), compound `included` documents deduplicated by `{type, id}`, cycle-safe nested `include` trees, $O(1)$ sparse fieldsets (`fields[...]`), pagination `links` (with optional `null` boundary links), meta-only responses (`serialize_meta`/`render_meta`), and relationship-only linkage endpoints (`serialize_linkage`/`render_linkage`).
-- **Typed `QueryParams` parser & allowlist validator:** Parses `include`, `fields[...]`, `sort`, `filter[...]`, and `page[...]` directly from `HTTP::Request`, with optional `strict_params: true` rejection for unknown §9.5 reserved query parameters.
-- **Streaming `Deserializer`:** Single-pass `JSON::PullParser` parsing incoming JSON:API `POST`/`PATCH` bodies and `/relationships/*` linkage (`deserialize_linkage`), including v1.1 `lid` local identifiers and zero-double-parse `attributes_as(T)`.
-- **JSON:API §6.2 `MediaTypeHandler`:** Enforces `415 Unsupported Media Type` and `406 Not Acceptable` content negotiation (allowing `ext` and `profile` parameters per v1.1) and sets `Content-Type: application/vnd.api+json`.
-
-## Installation
+## Quick Start
 
 Add `jsonapi` to your `shard.yml`:
 
@@ -24,19 +16,15 @@ Add `jsonapi` to your `shard.yml`:
 dependencies:
   jsonapi:
     github: spcbeck/jsonapi-crystal
-    version: ~> 0.3.0
+    version: ~> 0.3.2
 ```
 
-Run `shards install`, then `require "jsonapi"`.
-
-## Usage
-
-### 1. Define Resources
+Run `shards install`, then define a resource and render a response:
 
 ```crystal
 require "jsonapi"
 
-class AuthorResource
+struct AuthorResource
   include JSONAPI::Resource
 
   jsonapi_type "people"
@@ -50,7 +38,7 @@ class AuthorResource
   end
 end
 
-class ArticleResource
+struct ArticleResource
   include JSONAPI::Resource
 
   jsonapi_type "articles"
@@ -60,14 +48,24 @@ class ArticleResource
   getter id : Int32
   getter title : String
   getter status : String
-  getter author : AuthorResource
+  getter author : AuthorResource | JSONAPI::ResourceRef
 
-  def initialize(@id : Int32, @title : String, @status : String, @author : AuthorResource)
+  def initialize(@id : Int32, @title : String, @status : String, @author : AuthorResource | JSONAPI::ResourceRef)
   end
 end
 ```
 
-### 2. Query Parsing, Serialization & Errors
+## Features
+
+- **Declarative `JSONAPI::Resource` DSL:** `jsonapi_type`, `jsonapi_id`, `jsonapi_lid`, `jsonapi_attributes`, custom `jsonapi_attribute` keys/blocks, `jsonapi_has_one`, `jsonapi_has_many`, `JSONAPI::Relationship` (`links`/`meta`/links-only), and per-relationship hooks. Works on both `struct` and `class` resources.
+- **High-throughput byte-scanning serializer (`FastWriter`):** Emits JSON:API v1.1 documents (`jsonapi` object with `version`, `ext`, `profile`, `meta`), compound `included` documents deduplicated by `{type, id}`, cycle-safe nested `include` trees, O(1) sparse fieldsets (`fields[...]`), pagination `links` (with optional `null` boundary links), meta-only responses (`serialize_meta`/`render_meta`), and relationship-only linkage endpoints (`serialize_linkage`/`render_linkage`).
+- **Typed `QueryParams` parser & allowlist validator:** Parses `include`, `fields[...]`, `sort`, `filter[...]`, and `page[...]` directly from `HTTP::Request`, with optional `strict_params: true` rejection for unknown §9.5 reserved query parameters.
+- **Streaming `Deserializer`:** Single-pass `JSON::PullParser` parsing incoming JSON:API `POST`/`PATCH` bodies and `/relationships/*` linkage (`deserialize_linkage`), including v1.1 `lid` local identifiers and zero-double-parse `attributes_as(T)`.
+- **JSON:API §6.2 `MediaTypeHandler`:** Enforces `415 Unsupported Media Type` and `406 Not Acceptable` content negotiation (allowing `ext` and `profile` parameters per v1.1) and sets `Content-Type: application/vnd.api+json`.
+
+## Usage
+
+### 1. Query Parsing, Pagination & Errors
 
 ```crystal
 query = JSONAPI.parse_query(context.request).validate!(

@@ -9,10 +9,19 @@ module JSONAPI
   # Can be returned directly from `jsonapi_has_one` / `jsonapi_has_many` accessors or blocks
   # when a relationship needs custom `links` (`self`, `related`), `meta`, or links-only linkage.
   struct Relationship
+    # Target resource or collection for this relationship (`nil` for empty or links/meta-only).
     getter data : (Resource | Enumerable(Resource))?
+
+    # Whether to serialize `"data"` inside the relationship object.
     getter? include_data : Bool
+
+    # Whether empty `"data"` serializes as `[]` (`true`) instead of `null` (`false`).
     getter? to_many : Bool
+
+    # Optional relationship-level links (`"self"`, `"related"`, pagination links).
     getter links : Links?
+
+    # Optional relationship-level meta object.
     getter meta : Meta?
 
     protected def initialize(

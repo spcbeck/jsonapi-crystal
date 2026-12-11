@@ -1,8 +1,7 @@
 require "json"
 
 module JSONAPI
-  # High-throughput streaming JSON writer targeting RFC 8259 string escaping
-  # with zero intermediate character or object allocations on hot paths.
+  # :nodoc:
   struct FastWriter
     HEX_DIGITS = "0123456789abcdef".to_slice
 

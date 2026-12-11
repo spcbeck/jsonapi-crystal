@@ -6,8 +6,13 @@ require "./version"
 module JSONAPI
   # Identifies the request origin of an error (`pointer`, `parameter`, or `header`).
   struct ErrorSource
+    # JSON Pointer (RFC 6901) to the offending entity in the request document (e.g. `"/data/attributes/title"`).
     getter pointer : String?
+
+    # Query parameter name that caused the error (e.g. `"include"`).
     getter parameter : String?
+
+    # HTTP request header name that caused the error (e.g. `"Content-Type"`).
     getter header : String?
 
     def initialize(
@@ -38,13 +43,28 @@ module JSONAPI
 
   # Spec-compliant JSON:API v1.1 error object.
   struct ErrorObject
+    # Unique identifier for this particular occurrence of the problem.
     getter id : String?
+
+    # HTTP status code formatted as a string (e.g. `"422"`).
     getter status : String?
+
+    # Application-specific error code.
     getter code : String?
+
+    # Short, human-readable summary of the problem.
     getter title : String?
+
+    # Human-readable explanation specific to this occurrence.
     getter detail : String?
+
+    # Object referencing the source of the error (`pointer`, `parameter`, or `header`).
     getter source : ErrorSource?
+
+    # Links relevant to this error (e.g. `"about"` or `"type"`).
     getter links : Links?
+
+    # Non-standard meta information about this error.
     getter meta : Meta?
 
     def initialize(
@@ -98,10 +118,19 @@ module JSONAPI
 
   # Top-level JSON:API v1.1 error response document.
   struct ErrorDocument
+    # List of `ErrorObject` entries serialized under top-level `"errors"`.
     getter errors : Array(ErrorObject)
+
+    # Whether to include top-level `{"jsonapi":{"version":"1.1"}}` when `jsonapi` is `nil`.
     getter? include_version : Bool
+
+    # Optional explicit top-level `jsonapi` implementation object.
     getter jsonapi : JsonApiObject?
+
+    # Optional top-level links object.
     getter links : Links?
+
+    # Optional top-level meta object.
     getter meta : Meta?
 
     def initialize(
