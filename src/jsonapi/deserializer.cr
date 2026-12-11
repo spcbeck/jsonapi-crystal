@@ -2,10 +2,10 @@ require "json"
 require "./error"
 
 module JSONAPI
-  # Parsed JSON:API resource identifier (`type` + `id`) from relationship linkage.
-  record ResourceIdentifier, type : String, id : String
+  # Parsed JSON:API resource identifier (`type` + `id`/`lid`) from relationship linkage.
+  record ResourceIdentifier, type : String, id : String, lid : String? = nil
 
-  # Parsed relationship entry from an incoming `POST`/`PATCH` document.
+  # Parsed relationship entry from an incoming `POST`/`PATCH` document or linkage payload.
   struct RelationshipInput
     getter? single : Bool
     getter identifier : ResourceIdentifier?
@@ -25,29 +25,67 @@ module JSONAPI
     def ids : Array(String)
       @identifiers.map(&.id)
     end
+
+    def lid : String?
+      @identifier.try(&.lid)
+    end
+  end
+
+  private class LazyAttributes
+    def initialize(
+      @raw : String? = nil,
+      @parsed : Hash(String, JSON::Any)? = nil,
+    )
+    end
+
+    def to_hash : Hash(String, JSON::Any)
+      if cached = @parsed
+        return cached
+      end
+
+      result = if raw = @raw
+                 JSON.parse(raw).as_h
+               else
+                 Hash(String, JSON::Any).new
+               end
+      @parsed = result
+      result
+    end
   end
 
   # Validated input resource extracted from an incoming JSON:API request body.
   struct ResourceInput
     getter type : String
     getter id : String?
-    getter attributes : Hash(String, JSON::Any)
+    getter lid : String?
     getter relationships : Hash(String, RelationshipInput)
+    getter raw_attributes : String?
+
+    @attributes_store : LazyAttributes
 
     def initialize(
       @type : String,
       @id : String? = nil,
-      @attributes : Hash(String, JSON::Any) = Hash(String, JSON::Any).new,
+      attributes : Hash(String, JSON::Any) = Hash(String, JSON::Any).new,
       @relationships : Hash(String, RelationshipInput) = Hash(String, RelationshipInput).new,
+      @lid : String? = nil,
+      @raw_attributes : String? = nil,
     )
+      initial_hash = @raw_attributes && attributes.empty? ? nil : attributes
+      @attributes_store = LazyAttributes.new(raw: @raw_attributes, parsed: initial_hash)
+    end
+
+    # Returns parsed `attributes` hash (lazily parsed on demand when streaming).
+    def attributes : Hash(String, JSON::Any)
+      @attributes_store.to_hash
     end
 
     def attribute?(name : String) : JSON::Any?
-      @attributes[name]?
+      attributes[name]?
     end
 
     def attribute(name : String) : JSON::Any
-      @attributes[name]? || raise DeserializationError.new(
+      attributes[name]? || raise DeserializationError.new(
         "Missing required attribute '#{name}'",
         pointer: "/data/attributes/#{name}",
         code: "missing_attribute",
@@ -63,9 +101,11 @@ module JSONAPI
       @relationships[name]?.try(&.ids) || [] of String
     end
 
-    # Maps `#attributes` into a `JSON::Serializable` Crystal struct or class.
+    # Maps `#attributes` directly from raw JSON into a `JSON::Serializable` struct or class
+    # without intermediate `JSON::Any` allocation or double parsing.
     def attributes_as(klass : T.class) : T forall T
-      T.from_json(@attributes.to_json)
+      source = @raw_attributes || @attributes_store.to_hash.to_json
+      T.from_json(source)
     rescue ex : JSON::SerializableError
       raise DeserializationError.new(
         ex.message || "Invalid attributes payload",
@@ -77,36 +117,45 @@ module JSONAPI
     end
   end
 
-  # Validates and deserializes incoming JSON:API `POST`/`PATCH` request documents.
+  # Single-pass streaming validator and deserializer for JSON:API `POST`/`PATCH` payloads.
   module Deserializer
+    private record ParsedResourceFields,
+      type : String,
+      id : String?,
+      lid : String?,
+      raw_attributes : String?,
+      relationships : Hash(String, RelationshipInput)
+
     def self.parse(
-      body : IO,
+      body : String | IO,
       expected_type : String? = nil,
       require_id : Bool = false,
     ) : ResourceInput
-      parse(body.gets_to_end, expected_type: expected_type, require_id: require_id)
-    end
+      pull = JSON::PullParser.new(body)
+      unless pull.kind.begin_object?
+        raise DeserializationError.new("Top-level document must be a JSON object", pointer: "")
+      end
 
-    def self.parse(
-      body : String,
-      expected_type : String? = nil,
-      require_id : Bool = false,
-    ) : ResourceInput
-      root = parse_json_object(body)
-      data = extract_data_object(root)
-      type_name = extract_type(data, expected_type)
-      id_val = extract_id(data, require_id)
-      attributes = extract_attributes(data)
-      relationships = extract_relationships(data)
+      fields : ParsedResourceFields? = nil
+      pull.read_object do |key|
+        if key == "data"
+          fields = read_primary_resource(pull, expected_type, require_id)
+        else
+          pull.skip
+        end
+      end
 
-      ResourceInput.new(type_name, id_val, attributes, relationships)
-    end
+      if parsed = fields
+        return ResourceInput.new(
+          type: parsed.type,
+          id: parsed.id,
+          relationships: parsed.relationships,
+          lid: parsed.lid,
+          raw_attributes: parsed.raw_attributes,
+        )
+      end
 
-    private def self.parse_json_object(body : String) : Hash(String, JSON::Any)
-      parsed = JSON.parse(body)
-      obj = parsed.as_h?
-      raise DeserializationError.new("Top-level document must be a JSON object", pointer: "") if obj.nil?
-      obj
+      raise DeserializationError.new("Missing top-level 'data' member", pointer: "/data")
     rescue ex : JSON::ParseException
       raise DeserializationError.new(
         "Malformed JSON request body: #{ex.message}",
@@ -115,21 +164,90 @@ module JSONAPI
       )
     end
 
-    private def self.extract_data_object(root : Hash(String, JSON::Any)) : Hash(String, JSON::Any)
-      raw_data = root["data"]?
-      if raw_data.nil?
-        raise DeserializationError.new("Missing top-level 'data' member", pointer: "/data")
+    # Parses a top-level relationship linkage document (`/relationships/*`).
+    def self.parse_linkage(
+      body : String | IO,
+      expected_type : String? = nil,
+    ) : RelationshipInput
+      pull = JSON::PullParser.new(body)
+      unless pull.kind.begin_object?
+        raise DeserializationError.new("Top-level document must be a JSON object", pointer: "")
       end
-      data_obj = raw_data.as_h?
-      if data_obj.nil?
-        raise DeserializationError.new("Top-level 'data' member must be a resource object", pointer: "/data")
+
+      linkage : RelationshipInput? = nil
+      pull.read_object do |key|
+        if key == "data"
+          linkage = read_linkage_value(pull, "/data", expected_type)
+        else
+          pull.skip
+        end
       end
-      data_obj
+
+      linkage || raise DeserializationError.new("Missing top-level 'data' member", pointer: "/data")
+    rescue ex : JSON::ParseException
+      raise DeserializationError.new(
+        "Malformed JSON request body: #{ex.message}",
+        code: "invalid_json",
+        title: "Invalid JSON",
+      )
     end
 
-    private def self.extract_type(data : Hash(String, JSON::Any), expected_type : String?) : String
-      type_val = data["type"]?.try(&.as_s?)
-      if type_val.nil? || type_val.empty?
+    private def self.read_primary_resource(
+      pull : JSON::PullParser,
+      expected_type : String?,
+      require_id : Bool,
+    ) : ParsedResourceFields
+      unless pull.kind.begin_object?
+        raise DeserializationError.new("Top-level 'data' member must be a resource object", pointer: "/data")
+      end
+
+      type_val : String? = nil
+      id_val : String? = nil
+      lid_val : String? = nil
+      raw_attributes : String? = nil
+      relationships = Hash(String, RelationshipInput).new
+
+      pull.read_object do |key|
+        case key
+        when "type"
+          type_val = read_type_field(pull, expected_type)
+        when "id"
+          id_val = read_optional_identifier_field(pull, "/data/id", "id")
+        when "lid"
+          lid_val = read_optional_identifier_field(pull, "/data/lid", "lid")
+        when "attributes"
+          raw_attributes = read_raw_attributes(pull)
+        when "relationships"
+          relationships = read_relationships_map(pull)
+        else
+          pull.skip
+        end
+      end
+
+      resolved_type = type_val || raise DeserializationError.new(
+        "Resource 'type' must be a non-empty string",
+        pointer: "/data/type",
+      )
+      if require_id && id_val.nil?
+        raise DeserializationError.new("Resource 'id' is required", pointer: "/data/id")
+      end
+
+      ParsedResourceFields.new(
+        type: resolved_type,
+        id: id_val,
+        lid: lid_val,
+        raw_attributes: raw_attributes,
+        relationships: relationships,
+      )
+    end
+
+    private def self.read_type_field(pull : JSON::PullParser, expected_type : String?) : String
+      unless pull.kind.string?
+        raise DeserializationError.new("Resource 'type' must be a non-empty string", pointer: "/data/type")
+      end
+
+      type_val = pull.read_string
+      if type_val.empty?
         raise DeserializationError.new("Resource 'type' must be a non-empty string", pointer: "/data/type")
       end
 
@@ -146,90 +264,187 @@ module JSONAPI
       type_val
     end
 
-    private def self.extract_id(data : Hash(String, JSON::Any), require_id : Bool) : String?
-      raw_id = data["id"]?
-      if raw_id.nil? || raw_id.raw.nil?
-        if require_id
-          raise DeserializationError.new("Resource 'id' is required", pointer: "/data/id")
-        end
+    private def self.read_optional_identifier_field(
+      pull : JSON::PullParser,
+      pointer : String,
+      label : String,
+    ) : String?
+      if pull.kind.null?
+        pull.read_null
         return
       end
 
-      id_str = raw_id.as_s?
-      if id_str.nil? || id_str.empty?
-        raise DeserializationError.new("Resource 'id' must be a non-empty string", pointer: "/data/id")
+      unless pull.kind.string?
+        raise DeserializationError.new("Resource '#{label}' must be a non-empty string", pointer: pointer)
       end
-      id_str
+
+      value = pull.read_string
+      if value.empty?
+        raise DeserializationError.new("Resource '#{label}' must be a non-empty string", pointer: pointer)
+      end
+      value
     end
 
-    private def self.extract_attributes(data : Hash(String, JSON::Any)) : Hash(String, JSON::Any)
-      raw_attrs = data["attributes"]?
-      return Hash(String, JSON::Any).new if raw_attrs.nil? || raw_attrs.raw.nil?
+    private def self.read_raw_attributes(pull : JSON::PullParser) : String?
+      if pull.kind.null?
+        pull.read_null
+        return
+      end
 
-      attrs = raw_attrs.as_h?
-      if attrs.nil?
+      unless pull.kind.begin_object?
         raise DeserializationError.new("Member 'attributes' must be an object", pointer: "/data/attributes")
       end
-      attrs
+
+      pull.read_raw
     end
 
-    private def self.extract_relationships(data : Hash(String, JSON::Any)) : Hash(String, RelationshipInput)
+    private def self.read_relationships_map(pull : JSON::PullParser) : Hash(String, RelationshipInput)
       result = Hash(String, RelationshipInput).new
-      raw_rels = data["relationships"]?
-      return result if raw_rels.nil? || raw_rels.raw.nil?
+      if pull.kind.null?
+        pull.read_null
+        return result
+      end
 
-      rels = raw_rels.as_h?
-      if rels.nil?
+      unless pull.kind.begin_object?
         raise DeserializationError.new("Member 'relationships' must be an object", pointer: "/data/relationships")
       end
 
-      rels.each do |name, rel_any|
-        result[name] = parse_relationship(name, rel_any)
+      pull.read_object do |name|
+        result[name] = read_relationship(pull, name)
       end
       result
     end
 
-    private def self.parse_relationship(name : String, rel_any : JSON::Any) : RelationshipInput
+    private def self.read_relationship(pull : JSON::PullParser, name : String) : RelationshipInput
       pointer = "/data/relationships/#{name}"
-      rel_obj = rel_any.as_h?
-      if rel_obj.nil?
+      unless pull.kind.begin_object?
         raise DeserializationError.new("Relationship '#{name}' must be an object", pointer: pointer)
       end
 
-      linkage = rel_obj["data"]?
-      if linkage.nil?
-        raise DeserializationError.new("Relationship '#{name}' must include 'data'", pointer: "#{pointer}/data")
+      linkage : RelationshipInput? = nil
+      pull.read_object do |field|
+        if field == "data"
+          linkage = read_linkage_value(pull, "#{pointer}/data")
+        else
+          pull.skip
+        end
       end
 
-      if linkage.raw.nil?
+      linkage || raise DeserializationError.new(
+        "Relationship '#{name}' must include 'data'",
+        pointer: "#{pointer}/data",
+      )
+    end
+
+    private def self.read_linkage_value(
+      pull : JSON::PullParser,
+      pointer : String,
+      expected_type : String? = nil,
+    ) : RelationshipInput
+      if pull.kind.null?
+        pull.read_null
         return RelationshipInput.new(single: true, identifier: nil)
       end
 
-      if arr = linkage.as_a?
-        identifiers = arr.map_with_index do |item, idx|
-          parse_identifier(item, "#{pointer}/data/#{idx}")
+      if pull.kind.begin_array?
+        identifiers = [] of ResourceIdentifier
+        idx = 0
+        pull.read_array do
+          identifiers << read_identifier(pull, "#{pointer}/#{idx}", expected_type)
+          idx += 1
         end
         return RelationshipInput.new(single: false, identifiers: identifiers)
       end
 
-      RelationshipInput.new(single: true, identifier: parse_identifier(linkage, "#{pointer}/data"))
+      RelationshipInput.new(single: true, identifier: read_identifier(pull, pointer, expected_type))
     end
 
-    private def self.parse_identifier(any_val : JSON::Any, pointer : String) : ResourceIdentifier
-      obj = any_val.as_h?
-      raise DeserializationError.new("Resource identifier must be an object", pointer: pointer) if obj.nil?
-
-      type_val = obj["type"]?.try(&.as_s?)
-      if type_val.nil? || type_val.empty?
-        raise DeserializationError.new("Resource identifier 'type' must be a non-empty string", pointer: "#{pointer}/type")
+    private def self.read_identifier(
+      pull : JSON::PullParser,
+      pointer : String,
+      expected_type : String? = nil,
+    ) : ResourceIdentifier
+      unless pull.kind.begin_object?
+        raise DeserializationError.new("Resource identifier must be an object", pointer: pointer)
       end
 
-      id_val = obj["id"]?.try(&.as_s?)
-      if id_val.nil? || id_val.empty?
-        raise DeserializationError.new("Resource identifier 'id' must be a non-empty string", pointer: "#{pointer}/id")
+      type_val : String? = nil
+      id_val : String? = nil
+      lid_val : String? = nil
+
+      pull.read_object do |key|
+        case key
+        when "type"
+          type_val = read_identifier_type(pull, "#{pointer}/type", expected_type)
+        when "id"
+          id_val = read_identifier_scalar(pull, "#{pointer}/id", "id")
+        when "lid"
+          lid_val = read_identifier_scalar(pull, "#{pointer}/lid", "lid")
+        else
+          pull.skip
+        end
       end
 
-      ResourceIdentifier.new(type_val, id_val)
+      resolved_type = type_val || raise DeserializationError.new(
+        "Resource identifier 'type' must be a non-empty string",
+        pointer: "#{pointer}/type",
+      )
+      if id_val.nil? && lid_val.nil?
+        raise DeserializationError.new(
+          "Resource identifier 'id' must be a non-empty string",
+          pointer: "#{pointer}/id",
+        )
+      end
+
+      ResourceIdentifier.new(resolved_type, id_val || "", lid_val)
+    end
+
+    private def self.read_identifier_type(
+      pull : JSON::PullParser,
+      pointer : String,
+      expected_type : String?,
+    ) : String
+      unless pull.kind.string?
+        raise DeserializationError.new("Resource identifier 'type' must be a non-empty string", pointer: pointer)
+      end
+
+      type_val = pull.read_string
+      if type_val.empty?
+        raise DeserializationError.new("Resource identifier 'type' must be a non-empty string", pointer: pointer)
+      end
+
+      if expected_type && type_val != expected_type
+        raise DeserializationError.new(
+          "Expected resource type '#{expected_type}', got '#{type_val}'",
+          pointer: pointer,
+          http_status: HTTP::Status::CONFLICT,
+          code: "type_mismatch",
+          title: "Resource Type Mismatch",
+        )
+      end
+
+      type_val
+    end
+
+    private def self.read_identifier_scalar(
+      pull : JSON::PullParser,
+      pointer : String,
+      label : String,
+    ) : String?
+      if pull.kind.null?
+        pull.read_null
+        return
+      end
+
+      unless pull.kind.string?
+        raise DeserializationError.new("Resource identifier '#{label}' must be a non-empty string", pointer: pointer)
+      end
+
+      value = pull.read_string
+      if value.empty?
+        raise DeserializationError.new("Resource identifier '#{label}' must be a non-empty string", pointer: pointer)
+      end
+      value
     end
   end
 end

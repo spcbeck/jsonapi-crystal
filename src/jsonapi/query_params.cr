@@ -21,13 +21,16 @@ module JSONAPI
   end
 
   # Parses and validates JSON:API query parameters: `include`, `fields[...]`, `sort`,
-  # `filter[...]`, and `page[...]`.
+  # `filter[...]`, `page[...]`, and tracks non-standard/reserved top-level parameters.
   class QueryParams
+    RESERVED_PARAM_PATTERN = /\A[a-z]+\z/
+
     getter includes : Array(String)
     getter fields : Hash(String, Array(String))
     getter sort : Array(SortField)
     getter filter : Hash(String, String)
     getter page : Hash(String, String)
+    getter unknown_params : Array(String)
 
     def initialize(
       @includes : Array(String) = [] of String,
@@ -35,6 +38,7 @@ module JSONAPI
       @sort : Array(SortField) = [] of SortField,
       @filter : Hash(String, String) = Hash(String, String).new,
       @page : Hash(String, String) = Hash(String, String).new,
+      @unknown_params : Array(String) = [] of String,
     )
     end
 
@@ -53,6 +57,7 @@ module JSONAPI
       fields = Hash(String, Array(String)).new
       filter = Hash(String, String).new
       page = Hash(String, String).new
+      unknown_params = [] of String
 
       params.each do |key, value|
         if subkey = bracket_key(key, "fields")
@@ -61,10 +66,12 @@ module JSONAPI
           filter[subkey] = value
         elsif subkey = bracket_key(key, "page")
           page[subkey] = value
+        elsif key != "include" && key != "sort"
+          unknown_params << key unless unknown_params.includes?(key)
         end
       end
 
-      new(includes, fields, sort, filter, page)
+      new(includes, fields, sort, filter, page, unknown_params)
     end
 
     def include?(path : String) : Bool
@@ -87,6 +94,12 @@ module JSONAPI
       @page["cursor"]?
     end
 
+    # Returns query parameters matching JSON:API v1.1 §9.5 reserved all-lowercase names
+    # that are not standard (`include`, `sort`, `fields[...]`, `filter[...]`, `page[...]`).
+    def unknown_reserved_params : Array(String)
+      @unknown_params.select(&.matches?(RESERVED_PARAM_PATTERN))
+    end
+
     # Validates parsed parameters against endpoint allowlists, raising `QueryParamError`
     # with spec-compliant `source.parameter` pointers on any disallowed option.
     def validate!(
@@ -94,15 +107,46 @@ module JSONAPI
       allowed_sorts : Enumerable(String)? = nil,
       allowed_filters : Enumerable(String)? = nil,
       allowed_fields : Hash(String, Array(String))? = nil,
+      strict_params : Bool = false,
+      allowed_params : Enumerable(String)? = nil,
     ) : self
       errors = [] of ErrorObject
       validate_includes(allowed_includes, errors) if allowed_includes
       validate_sorts(allowed_sorts, errors) if allowed_sorts
       validate_filters(allowed_filters, errors) if allowed_filters
       validate_fields(allowed_fields, errors) if allowed_fields
+      validate_unknown_params(strict_params, allowed_params, errors)
 
       raise QueryParamError.new(errors) unless errors.empty?
       self
+    end
+
+    private def validate_unknown_params(
+      strict_params : Bool,
+      allowed_params : Enumerable(String)?,
+      errors : Array(ErrorObject),
+    ) : Nil
+      if allowed = allowed_params
+        allowed_set = allowed.to_set
+        @unknown_params.each do |param|
+          next if allowed_set.includes?(param)
+          append_unknown_param_error(param, errors)
+        end
+      elsif strict_params
+        unknown_reserved_params.each do |param|
+          append_unknown_param_error(param, errors)
+        end
+      end
+    end
+
+    private def append_unknown_param_error(param : String, errors : Array(ErrorObject)) : Nil
+      errors << ErrorObject.new(
+        status: HTTP::Status::BAD_REQUEST,
+        code: "invalid_query_parameter",
+        title: "Unsupported Query Parameter",
+        detail: "Query parameter '#{param}' is not supported",
+        source: ErrorSource.new(parameter: param),
+      )
     end
 
     private def validate_includes(allowed : Enumerable(String), errors : Array(ErrorObject)) : Nil

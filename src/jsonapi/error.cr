@@ -100,6 +100,7 @@ module JSONAPI
   struct ErrorDocument
     getter errors : Array(ErrorObject)
     getter? include_version : Bool
+    getter jsonapi : JsonApiObject?
     getter links : Links?
     getter meta : Meta?
 
@@ -108,12 +109,15 @@ module JSONAPI
       @include_version : Bool = true,
       @links : Links? = nil,
       @meta : Meta? = nil,
+      @jsonapi : JsonApiObject? = nil,
     )
     end
 
     def to_json(json : JSON::Builder) : Nil
       json.object do
-        if @include_version
+        if obj = @jsonapi
+          json.field("jsonapi") { obj.to_json(json) } unless obj.empty?
+        elsif @include_version
           json.field("jsonapi") do
             json.object { json.field("version", SPEC_VERSION) }
           end
@@ -161,8 +165,8 @@ module JSONAPI
       initialize([error], http_status, error.detail || error.title)
     end
 
-    def to_document(include_version : Bool = true) : ErrorDocument
-      ErrorDocument.new(@errors, include_version: include_version)
+    def to_document(include_version : Bool = true, jsonapi : JsonApiObject? = nil) : ErrorDocument
+      ErrorDocument.new(@errors, include_version: include_version, jsonapi: jsonapi)
     end
   end
 

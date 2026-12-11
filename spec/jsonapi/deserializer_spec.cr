@@ -75,4 +75,49 @@ describe JSONAPI::Deserializer do
     bad_attrs.http_status.should eq(HTTP::Status::UNPROCESSABLE_ENTITY)
     bad_attrs.errors[0].source.try(&.pointer).should eq("/data/attributes")
   end
+
+  it "parses local lid identifiers, preserves raw_attributes for streaming attributes_as, and supports IO input" do
+    body = <<-JSON
+      {
+        "data": {
+          "type": "articles",
+          "lid": "draft-1",
+          "attributes": { "title": "Streamed", "status": "draft" },
+          "relationships": {
+            "author": { "data": { "type": "people", "lid": "local-person-1" } }
+          }
+        }
+      }
+      JSON
+
+    input = JSONAPI.deserialize(IO::Memory.new(body), expected_type: "articles")
+    input.lid.should eq("draft-1")
+    input.raw_attributes.should_not be_nil
+    input.relationships["author"].lid.should eq("local-person-1")
+
+    typed = input.attributes_as(ArticlePayload)
+    typed.title.should eq("Streamed")
+    typed.status.should eq("draft")
+    input.attribute("title").as_s.should eq("Streamed")
+  end
+
+  it "deserializes relationship-only linkage endpoints and validates expected_type" do
+    to_many = JSONAPI.deserialize_linkage(
+      %({"data":[{"type":"tags","id":"1"},{"type":"tags","lid":"tmp-2"}]}),
+      expected_type: "tags",
+    )
+    to_many.single?.should be_false
+    to_many.ids.should eq(["1", ""])
+    to_many.identifiers[1].lid.should eq("tmp-2")
+
+    cleared = JSONAPI.deserialize_linkage(%({"data":null}), expected_type: "people")
+    cleared.single?.should be_true
+    cleared.id.should be_nil
+
+    conflict = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize_linkage(%({"data":{"type":"articles","id":"1"}}), expected_type: "tags")
+    end
+    conflict.http_status.should eq(HTTP::Status::CONFLICT)
+    conflict.errors[0].source.try(&.pointer).should eq("/data/type")
+  end
 end

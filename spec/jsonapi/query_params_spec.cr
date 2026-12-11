@@ -55,4 +55,25 @@ describe JSONAPI::QueryParams do
       allowed_fields: {"articles" => ["title", "status"]},
     ).should be(query)
   end
+
+  it "detects unknown spec-reserved all-lowercase query parameters when strict_params is true" do
+    custom_allowed = JSONAPI.parse_query("include=author&camelCase=1&custom_flag=true&api-version=2")
+    custom_allowed.unknown_params.should eq(["camelCase", "custom_flag", "api-version"])
+    custom_allowed.unknown_reserved_params.should be_empty
+    custom_allowed.validate!(allowed_includes: ["author"], strict_params: true).should be(custom_allowed)
+
+    reserved = JSONAPI.parse_query("include=author&foo=bar&baz=1&camelCase=ok")
+    reserved.unknown_reserved_params.should eq(["foo", "baz"])
+
+    err = expect_raises(JSONAPI::QueryParamError) do
+      reserved.validate!(allowed_includes: ["author"], strict_params: true)
+    end
+    err.http_status.should eq(HTTP::Status::BAD_REQUEST)
+    err.errors.map(&.source.try(&.parameter)).should eq(["foo", "baz"])
+
+    allowlist_err = expect_raises(JSONAPI::QueryParamError) do
+      reserved.validate!(allowed_includes: ["author"], allowed_params: ["foo"])
+    end
+    allowlist_err.errors.map(&.source.try(&.parameter)).should eq(["baz", "camelCase"])
+  end
 end

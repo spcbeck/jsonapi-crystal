@@ -112,4 +112,83 @@ describe JSONAPI::Serializer do
     rel_doc = JSON.parse(JSONAPI.serialize(ref_tag))
     rel_doc["data"].should eq(JSON.parse(%({"type":"tags","id":"42","meta":{"weight":1}})))
   end
+
+  it "supports relationship links/meta, links-only relationships, local lid, and Relationship union types" do
+    author = AuthorResource.new(9, "Dan", "Gebhardt")
+    c1 = CommentResource.new(5, "Great post", author)
+    local_ref = JSONAPI.local_ref("tags", "tmp-tag-1", meta: {"new" => JSON::Any.new(true)})
+
+    article = RichArticleResource.new(
+      10,
+      "Rich Relationships",
+      author: JSONAPI::Relationship.to_one(author, meta: {"verified" => JSON::Any.new(true)}),
+      comments: [c1],
+      lid: "tmp-article-1",
+    )
+
+    doc = JSON.parse(JSONAPI.serialize(article, includes: ["author", "comments"]))
+    data = doc["data"]
+    data["lid"].as_s.should eq("tmp-article-1")
+    data["relationships"]["author"]["links"]["related"].as_s.should eq("/articles/10/author")
+    data["relationships"]["author"]["meta"]["verified"].as_bool.should be_true
+    data["relationships"]["author"]["data"]["id"].as_s.should eq("9")
+
+    data["relationships"]["editor"].as_h.has_key?("data").should be_false
+    data["relationships"]["editor"]["links"]["related"].as_s.should eq("/articles/10/editor")
+
+    data["relationships"]["comments"]["meta"]["count"].as_i64.should eq(1)
+    doc["included"].as_a.size.should eq(2)
+
+    local_doc = JSON.parse(JSONAPI.serialize(local_ref))
+    local_doc["data"]["type"].as_s.should eq("tags")
+    local_doc["data"]["lid"].as_s.should eq("tmp-tag-1")
+    local_doc["data"].as_h.has_key?("id").should be_false
+  end
+
+  it "serializes meta-only docs, top-level linkage docs, JsonApiObject, LinkObject variants, and null pagination links" do
+    meta_doc = JSON.parse(
+      JSONAPI.serialize_meta(
+        {"deleted" => JSON::Any.new(true)},
+        links: {"self" => "https://example.com/jobs/1"} of String => JSONAPI::Link,
+        jsonapi: JSONAPI::JsonApiObject.new(
+          version: "1.1",
+          ext: ["https://jsonapi.org/ext/atomic"],
+          profile: ["https://example.com/profiles/custom"],
+          meta: {"build" => JSON::Any.new("v0.3.0")},
+        ),
+      )
+    )
+    meta_doc.as_h.has_key?("data").should be_false
+    meta_doc["meta"]["deleted"].as_bool.should be_true
+    meta_doc["jsonapi"]["ext"].as_a.map(&.as_s).should eq(["https://jsonapi.org/ext/atomic"])
+    meta_doc["jsonapi"]["profile"].as_a.map(&.as_s).should eq(["https://example.com/profiles/custom"])
+    meta_doc["jsonapi"]["meta"]["build"].as_s.should eq("v0.3.0")
+
+    link_obj = JSONAPI::LinkObject.new(
+      href: "https://example.com/articles/1",
+      rel: "item",
+      describedby: JSONAPI::LinkObject.new(href: "https://example.com/schema"),
+      hreflang: ["en-US", "fr"],
+    )
+    null_links = JSONAPI::PaginationLinks.build(
+      "https://api.example.com/articles",
+      page: 1,
+      per_page: 10,
+      total_count: 5,
+      include_null_links: true,
+    )
+    null_links["about"] = link_obj
+    linkage_doc = JSON.parse(
+      JSONAPI.serialize_linkage(
+        [JSONAPI.ref("tags", 1), JSONAPI.local_ref("tags", "new-1")],
+        links: null_links,
+      )
+    )
+    linkage_doc["data"].as_a.size.should eq(2)
+    linkage_doc["data"][1]["lid"].as_s.should eq("new-1")
+    linkage_doc["links"]["prev"].raw.should be_nil
+    linkage_doc["links"]["next"].raw.should be_nil
+    linkage_doc["links"]["about"]["describedby"]["href"].as_s.should eq("https://example.com/schema")
+    linkage_doc["links"]["about"]["hreflang"].as_a.map(&.as_s).should eq(["en-US", "fr"])
+  end
 end

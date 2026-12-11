@@ -67,6 +67,21 @@ module JSONAPI
       @queue << PendingInclude.new(resource, subtree)
     end
 
+    def enqueue_target(value : Nil, subtree : IncludeTree) : Nil
+    end
+
+    def enqueue_target(value : Resource, subtree : IncludeTree) : Nil
+      enqueue(value, subtree)
+    end
+
+    def enqueue_target(value : Enumerable, subtree : IncludeTree) : Nil
+      value.each { |item| enqueue_target(item, subtree) }
+    end
+
+    def enqueue_target(value, subtree : IncludeTree) : Nil
+      enqueue_target(value.data, subtree) if value.responds_to?(:data)
+    end
+
     def empty? : Bool
       @queue.empty?
     end

@@ -11,8 +11,18 @@ require "./jsonapi/media_type_handler"
 # Framework-agnostic JSON:API v1.1 (`application/vnd.api+json`) toolkit for Crystal.
 module JSONAPI
   # Creates a lightweight `ResourceRef` for relationship linkage without loading the full target resource.
-  def self.ref(type : String, id : String | Int, meta : Meta? = nil) : ResourceRef
-    ResourceRef.new(type, id, meta)
+  def self.ref(
+    type : String,
+    id : String | Int,
+    meta : Meta? = nil,
+    lid : String? = nil,
+  ) : ResourceRef
+    ResourceRef.new(type, id, meta, lid)
+  end
+
+  # Creates a local-identifier `ResourceRef` (`type` + `lid`) for client-generated relationships.
+  def self.local_ref(type : String, lid : String, meta : Meta? = nil) : ResourceRef
+    ResourceRef.local(type, lid, meta)
   end
 
   # Serializes a `Resource`, collection, or `nil` into a JSON:API v1.1 `String`.
@@ -24,6 +34,7 @@ module JSONAPI
     links : Links? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
   ) : String
     Serializer.serialize(
       data,
@@ -33,6 +44,7 @@ module JSONAPI
       links: links,
       meta: meta,
       include_version: include_version,
+      jsonapi: jsonapi,
     )
   end
 
@@ -46,6 +58,7 @@ module JSONAPI
     links : Links? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
   ) : Nil
     Serializer.serialize(
       io,
@@ -56,6 +69,64 @@ module JSONAPI
       links: links,
       meta: meta,
       include_version: include_version,
+      jsonapi: jsonapi,
+    )
+  end
+
+  # Serializes a meta-only JSON:API v1.1 document (`meta`, without a `data` member).
+  def self.serialize_meta(
+    meta : Meta,
+    links : Links? = nil,
+    include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
+  ) : String
+    Serializer.serialize_meta(meta, links: links, include_version: include_version, jsonapi: jsonapi)
+  end
+
+  # Streams a meta-only JSON:API v1.1 document directly to `io`.
+  def self.serialize_meta(
+    io : IO,
+    meta : Meta,
+    links : Links? = nil,
+    include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
+  ) : Nil
+    Serializer.serialize_meta(io, meta, links: links, include_version: include_version, jsonapi: jsonapi)
+  end
+
+  # Serializes a top-level relationship linkage document for relationship endpoints.
+  def self.serialize_linkage(
+    data : (Resource | Enumerable(Resource))?,
+    links : Links? = nil,
+    meta : Meta? = nil,
+    include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
+  ) : String
+    Serializer.serialize_linkage(
+      data,
+      links: links,
+      meta: meta,
+      include_version: include_version,
+      jsonapi: jsonapi,
+    )
+  end
+
+  # Streams a top-level relationship linkage document directly to `io`.
+  def self.serialize_linkage(
+    io : IO,
+    data : (Resource | Enumerable(Resource))?,
+    links : Links? = nil,
+    meta : Meta? = nil,
+    include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
+  ) : Nil
+    Serializer.serialize_linkage(
+      io,
+      data,
+      links: links,
+      meta: meta,
+      include_version: include_version,
+      jsonapi: jsonapi,
     )
   end
 
@@ -66,6 +137,14 @@ module JSONAPI
     require_id : Bool = false,
   ) : ResourceInput
     Deserializer.parse(body, expected_type: expected_type, require_id: require_id)
+  end
+
+  # Parses and validates a top-level relationship linkage payload (`/relationships/*`).
+  def self.deserialize_linkage(
+    body : String | IO,
+    expected_type : String? = nil,
+  ) : RelationshipInput
+    Deserializer.parse_linkage(body, expected_type: expected_type)
   end
 
   # Parses JSON:API query parameters from an `HTTP::Request`, `URI::Params`, or query string.
@@ -89,6 +168,7 @@ module JSONAPI
     links : Links? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
   ) : Nil
     context.response.status = status
     context.response.content_type = MEDIA_TYPE
@@ -101,6 +181,49 @@ module JSONAPI
       links: links,
       meta: meta,
       include_version: include_version,
+      jsonapi: jsonapi,
+    )
+  end
+
+  # Writes a meta-only JSON:API response document directly to `context.response`.
+  def self.render_meta(
+    context : HTTP::Server::Context,
+    meta : Meta,
+    status : HTTP::Status = HTTP::Status::OK,
+    links : Links? = nil,
+    include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
+  ) : Nil
+    context.response.status = status
+    context.response.content_type = MEDIA_TYPE
+    Serializer.serialize_meta(
+      context.response,
+      meta,
+      links: links,
+      include_version: include_version,
+      jsonapi: jsonapi,
+    )
+  end
+
+  # Writes a relationship linkage document directly to `context.response`.
+  def self.render_linkage(
+    context : HTTP::Server::Context,
+    data : (Resource | Enumerable(Resource))?,
+    status : HTTP::Status = HTTP::Status::OK,
+    links : Links? = nil,
+    meta : Meta? = nil,
+    include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
+  ) : Nil
+    context.response.status = status
+    context.response.content_type = MEDIA_TYPE
+    Serializer.serialize_linkage(
+      context.response,
+      data,
+      links: links,
+      meta: meta,
+      include_version: include_version,
+      jsonapi: jsonapi,
     )
   end
 
@@ -109,8 +232,15 @@ module JSONAPI
     context : HTTP::Server::Context,
     error : JSONAPI::Error,
     include_version : Bool = true,
+    jsonapi : JsonApiObject? = nil,
   ) : Nil
-    render_errors(context, error.errors, error.http_status, include_version: include_version)
+    render_errors(
+      context,
+      error.errors,
+      error.http_status,
+      include_version: include_version,
+      jsonapi: jsonapi,
+    )
   end
 
   # Writes one or more `ErrorObject`s as a JSON:API error response document.
@@ -121,9 +251,16 @@ module JSONAPI
     include_version : Bool = true,
     links : Links? = nil,
     meta : Meta? = nil,
+    jsonapi : JsonApiObject? = nil,
   ) : Nil
     context.response.status = status
     context.response.content_type = MEDIA_TYPE
-    ErrorDocument.new(errors, include_version: include_version, links: links, meta: meta).to_json(context.response)
+    ErrorDocument.new(
+      errors,
+      include_version: include_version,
+      links: links,
+      meta: meta,
+      jsonapi: jsonapi,
+    ).to_json(context.response)
   end
 end

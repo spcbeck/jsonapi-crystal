@@ -68,6 +68,55 @@ class ArticleResource
   end
 end
 
+class RichArticleResource
+  include JSONAPI::Resource
+
+  jsonapi_type "articles"
+  jsonapi_attributes :title
+  jsonapi_has_one :author
+  jsonapi_has_one :editor
+  jsonapi_has_many :comments
+
+  getter id : Int32
+  getter lid : String?
+  getter title : String
+  getter author : (JSONAPI::Resource | JSONAPI::Relationship)?
+  getter editor : JSONAPI::Relationship
+  getter comments : Array(CommentResource)
+
+  def initialize(
+    @id : Int32,
+    @title : String,
+    @author : (JSONAPI::Resource | JSONAPI::Relationship)? = nil,
+    editor : JSONAPI::Relationship? = nil,
+    @comments : Array(CommentResource) = [] of CommentResource,
+    @lid : String? = nil,
+  )
+    @editor = editor || JSONAPI::Relationship.links_only(
+      {"related" => "/articles/#{@id}/editor"} of String => JSONAPI::Link
+    )
+  end
+
+  def jsonapi_lid : String?
+    @lid
+  end
+
+  def jsonapi_relationship_links(name : String) : JSONAPI::Links?
+    return unless name == "author"
+
+    {
+      "self"    => "/articles/#{@id}/relationships/author",
+      "related" => "/articles/#{@id}/author",
+    } of String => JSONAPI::Link
+  end
+
+  def jsonapi_relationship_meta(name : String) : JSONAPI::Meta?
+    return unless name == "comments"
+
+    {"count" => JSON::Any.new(@comments.size.to_i64)}
+  end
+end
+
 class CyclicNodeResource
   include JSONAPI::Resource
 

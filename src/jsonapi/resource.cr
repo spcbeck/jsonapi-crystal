@@ -3,6 +3,51 @@ require "./include_tree"
 require "./links"
 
 module JSONAPI
+  # Represents an explicit JSON:API relationship object with optional `data`, `links`, and `meta`.
+  #
+  # Can be returned directly from `jsonapi_has_one` / `jsonapi_has_many` accessors or blocks
+  # when a relationship needs custom `links` (`self`, `related`), `meta`, or links-only linkage.
+  struct Relationship
+    getter data : (Resource | Enumerable(Resource))?
+    getter? include_data : Bool
+    getter? to_many : Bool
+    getter links : Links?
+    getter meta : Meta?
+
+    protected def initialize(
+      @data : (Resource | Enumerable(Resource))?,
+      @include_data : Bool,
+      @to_many : Bool,
+      @links : Links? = nil,
+      @meta : Meta? = nil,
+    )
+    end
+
+    def self.to_one(
+      data : Resource?,
+      links : Links? = nil,
+      meta : Meta? = nil,
+    ) : self
+      new(data: data, include_data: true, to_many: false, links: links, meta: meta)
+    end
+
+    def self.to_many(
+      data : Enumerable(Resource)?,
+      links : Links? = nil,
+      meta : Meta? = nil,
+    ) : self
+      new(data: data, include_data: true, to_many: true, links: links, meta: meta)
+    end
+
+    def self.links_only(links : Links, meta : Meta? = nil) : self
+      new(data: nil, include_data: false, to_many: false, links: links, meta: meta)
+    end
+
+    def self.meta_only(meta : Meta, links : Links? = nil) : self
+      new(data: nil, include_data: false, to_many: false, links: links, meta: meta)
+    end
+  end
+
   # Mixin providing a declarative DSL (`jsonapi_type`, `jsonapi_attributes`,
   # `jsonapi_has_one`, `jsonapi_has_many`) for JSON:API v1.1 resource serialization.
   module Resource
@@ -15,6 +60,29 @@ module JSONAPI
       true
     end
 
+    # Optional JSON:API v1.1 local identifier (`lid`) for this resource.
+    def jsonapi_lid : String?
+      nil
+    end
+
+    def jsonapi_links : Links?
+      nil
+    end
+
+    def jsonapi_meta : Meta?
+      nil
+    end
+
+    # Optional per-relationship `links` keyed by relationship name.
+    def jsonapi_relationship_links(name : String) : Links?
+      nil
+    end
+
+    # Optional per-relationship `meta` keyed by relationship name.
+    def jsonapi_relationship_meta(name : String) : Meta?
+      nil
+    end
+
     macro included
       JSONAPI_ATTRS = [] of {String, String}
       JSONAPI_RELS  = [] of {String, String, Symbol}
@@ -23,17 +91,9 @@ module JSONAPI
         id.to_s
       end
 
-      def jsonapi_links : JSONAPI::Links?
-        nil
-      end
-
-      def jsonapi_meta : JSONAPI::Meta?
-        nil
-      end
-
       macro finished
         \{% unless @type.abstract? %}
-          def write_jsonapi_attributes(json : JSON::Builder, allowed : Array(String)?) : Nil
+          def write_jsonapi_attributes(json : JSON::Builder, allowed : (Array(String) | Set(String))?) : Nil
             \{% for pair in JSONAPI_ATTRS %}
               \{% key = pair[0] %}
               \{% getter_name = pair[1] %}
@@ -45,7 +105,7 @@ module JSONAPI
             \{% end %}
           end
 
-          def has_jsonapi_attributes?(allowed : Array(String)?) : Bool
+          def has_jsonapi_attributes?(allowed : (Array(String) | Set(String))?) : Bool
             \{% if JSONAPI_ATTRS.empty? %}
               false
             \{% else %}
@@ -59,7 +119,7 @@ module JSONAPI
 
           def write_jsonapi_relationships(
             json : JSON::Builder,
-            allowed : Array(String)?,
+            allowed : (Array(String) | Set(String))?,
             include_tree : JSONAPI::IncludeTree,
             collector : JSONAPI::IncludeCollector,
           ) : Nil
@@ -67,34 +127,26 @@ module JSONAPI
               \{% key = rel[0] %}
               \{% getter_name = rel[1] %}
               \{% kind = rel[2] %}
-              \{% if kind == :one %}
-                target = \{{ getter_name.id }}
-                show_rel = allowed.nil? || allowed.includes?(\{{ key }})
-                if show_rel
-                  json.field(\{{ key }}) do
-                    JSONAPI::RelationshipWriter.write_to_one(json, target)
-                  end
+              target = \{{ getter_name.id }}
+              show_rel = allowed.nil? || allowed.includes?(\{{ key }})
+              if show_rel
+                rel_links = jsonapi_relationship_links(\{{ key }})
+                rel_meta = jsonapi_relationship_meta(\{{ key }})
+                json.field(\{{ key }}) do
+                  \{% if kind == :one %}
+                    JSONAPI::RelationshipWriter.write_to_one(json, target, rel_links, rel_meta)
+                  \{% else %}
+                    JSONAPI::RelationshipWriter.write_to_many(json, target, rel_links, rel_meta)
+                  \{% end %}
                 end
-                if target && include_tree.includes?(\{{ key }})
-                  collector.enqueue(target, include_tree.subtree(\{{ key }}))
-                end
-              \{% else %}
-                targets = \{{ getter_name.id }}
-                show_rel = allowed.nil? || allowed.includes?(\{{ key }})
-                if show_rel
-                  json.field(\{{ key }}) do
-                    JSONAPI::RelationshipWriter.write_to_many(json, targets)
-                  end
-                end
-                if targets && include_tree.includes?(\{{ key }})
-                  sub = include_tree.subtree(\{{ key }})
-                  targets.each { |item| collector.enqueue(item, sub) }
-                end
-              \{% end %}
+              end
+              if target && include_tree.includes?(\{{ key }})
+                collector.enqueue_target(target, include_tree.subtree(\{{ key }}))
+              end
             \{% end %}
           end
 
-          def has_jsonapi_relationships?(allowed : Array(String)?) : Bool
+          def has_jsonapi_relationships?(allowed : (Array(String) | Set(String))?) : Bool
             \{% if JSONAPI_RELS.empty? %}
               false
             \{% else %}
@@ -114,34 +166,30 @@ module JSONAPI
             \{% for rel in JSONAPI_RELS %}
               \{% key = rel[0] %}
               \{% getter_name = rel[1] %}
-              \{% kind = rel[2] %}
               if include_tree.includes?(\{{ key }})
                 sub = include_tree.subtree(\{{ key }})
-                \{% if kind == :one %}
-                  if target = \{{ getter_name.id }}
-                    collector.enqueue(target, sub)
-                  end
-                \{% else %}
-                  if targets = \{{ getter_name.id }}
-                    targets.each { |item| collector.enqueue(item, sub) }
-                  end
-                \{% end %}
+                if target = \{{ getter_name.id }}
+                  collector.enqueue_target(target, sub)
+                end
               end
             \{% end %}
           end
 
           def write_jsonapi_resource(
             json : JSON::Builder,
-            fields : Hash(String, Array(String))?,
+            fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
             include_tree : JSONAPI::IncludeTree,
             collector : JSONAPI::IncludeCollector,
           ) : Nil
             type_name = jsonapi_type
             allowed = fields.try(&.[type_name]?)
+            rid = jsonapi_id
+            lid = jsonapi_lid
 
             json.object do
               json.field("type", type_name)
-              json.field("id", jsonapi_id)
+              json.field("id", rid) if !rid.empty? || lid.nil? || lid.empty?
+              json.field("lid", lid) if lid && !lid.empty?
 
               if has_jsonapi_attributes?(allowed)
                 json.field("attributes") do
@@ -237,21 +285,27 @@ module JSONAPI
     end
   end
 
-  # Lightweight resource identifier (`type` + `id` + optional `meta`) for emitting
+  # Lightweight resource identifier (`type` + `id`/`lid` + optional `meta`) for emitting
   # JSON:API relationship linkage without loading or joining the target resource.
-  #
-  # When included in a relationship (`has_one` / `has_many`), it writes `{ "type": ..., "id": ... }`
-  # linkage while `IncludeCollector` skips it from top-level `"included"` unless a full
-  # `Resource` with the same `{type, id}` is also present.
   struct ResourceRef
     include Resource
 
     getter jsonapi_type : String
     getter jsonapi_id : String
     getter jsonapi_meta : Meta?
+    getter jsonapi_lid : String?
 
-    def initialize(@jsonapi_type : String, id : String | Int, @jsonapi_meta : Meta? = nil)
+    def initialize(
+      @jsonapi_type : String,
+      id : String | Int = "",
+      @jsonapi_meta : Meta? = nil,
+      @jsonapi_lid : String? = nil,
+    )
       @jsonapi_id = id.to_s
+    end
+
+    def self.local(type : String, lid : String, meta : Meta? = nil) : self
+      new(type, "", meta, lid)
     end
 
     def jsonapi_includable? : Bool
@@ -261,35 +315,106 @@ module JSONAPI
 
   # :nodoc:
   module RelationshipWriter
-    def self.write_to_one(json : JSON::Builder, target : Resource?) : Nil
-      json.object do
-        json.field("data") do
-          if target
-            write_identifier(json, target)
-          else
-            json.null
+    def self.write_to_one(
+      json : JSON::Builder,
+      target : (Resource | Relationship)?,
+      links : Links? = nil,
+      meta : Meta? = nil,
+    ) : Nil
+      case target
+      when Relationship
+        write_relationship(json, target, links, meta)
+      else
+        write_envelope(json, links, meta) do
+          json.field("data") do
+            if target
+              write_identifier(json, target)
+            else
+              json.null
+            end
           end
         end
       end
     end
 
-    def self.write_to_many(json : JSON::Builder, targets : Enumerable(Resource)?) : Nil
-      json.object do
-        json.field("data") do
-          json.array do
-            targets.try(&.each { |item| write_identifier(json, item) })
+    def self.write_to_many(
+      json : JSON::Builder,
+      targets,
+      links : Links? = nil,
+      meta : Meta? = nil,
+    ) : Nil
+      case targets
+      when Relationship
+        write_relationship(json, targets, links, meta)
+      else
+        write_envelope(json, links, meta) do
+          json.field("data") do
+            json.array do
+              targets.try(&.each { |item| write_identifier(json, item) })
+            end
           end
         end
       end
     end
 
-    private def self.write_identifier(json : JSON::Builder, target : Resource) : Nil
+    def self.write_relationship(
+      json : JSON::Builder,
+      rel : Relationship,
+      extra_links : Links? = nil,
+      extra_meta : Meta? = nil,
+    ) : Nil
+      merged_links = rel.links || extra_links
+      merged_meta = rel.meta || extra_meta
+
+      write_envelope(json, merged_links, merged_meta) do
+        if rel.include_data?
+          write_relationship_data(json, rel.data, rel.to_many?)
+        end
+      end
+    end
+
+    def self.write_identifier(json : JSON::Builder, target : Resource) : Nil
+      rid = target.jsonapi_id
+      lid = target.jsonapi_lid
+
       json.object do
         json.field("type", target.jsonapi_type)
-        json.field("id", target.jsonapi_id)
+        json.field("id", rid) if !rid.empty? || lid.nil? || lid.empty?
+        json.field("lid", lid) if lid && !lid.empty?
         if target.is_a?(ResourceRef)
           if meta = target.jsonapi_meta
             json.field("meta") { meta.to_json(json) } unless meta.empty?
+          end
+        end
+      end
+    end
+
+    private def self.write_envelope(json : JSON::Builder, links : Links?, meta : Meta?, &) : Nil
+      json.object do
+        if links
+          json.field("links") { LinksWriter.write(json, links) } unless links.empty?
+        end
+        yield
+        if meta
+          json.field("meta") { meta.to_json(json) } unless meta.empty?
+        end
+      end
+    end
+
+    private def self.write_relationship_data(
+      json : JSON::Builder,
+      data : (Resource | Enumerable(Resource))?,
+      to_many : Bool,
+    ) : Nil
+      json.field("data") do
+        case data
+        when Nil
+          to_many ? json.array { } : json.null
+        when Resource
+          write_identifier(json, data)
+        else
+          json.array do
+            data.each { |item| write_identifier(json, item) }
           end
         end
       end
