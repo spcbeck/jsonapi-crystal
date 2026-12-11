@@ -43,6 +43,43 @@ module JSONAPI
       end
     end
 
+    def write_fast(writer : FastWriter) : Nil
+      writer.write_byte('{'.ord.to_u8)
+      wrote = false
+      if ver = @version
+        writer.write_raw(%("version":))
+        writer.write_string(ver)
+        wrote = true
+      end
+      if (ext_uris = @ext) && !ext_uris.empty?
+        writer.write_byte(','.ord.to_u8) if wrote
+        writer.write_raw(%("ext":))
+        write_string_array_fast(writer, ext_uris)
+        wrote = true
+      end
+      if (profile_uris = @profile) && !profile_uris.empty?
+        writer.write_byte(','.ord.to_u8) if wrote
+        writer.write_raw(%("profile":))
+        write_string_array_fast(writer, profile_uris)
+        wrote = true
+      end
+      if (meta = @meta) && !meta.empty?
+        writer.write_byte(','.ord.to_u8) if wrote
+        writer.write_raw(%("meta":))
+        writer.write_meta(meta)
+      end
+      writer.write_byte('}'.ord.to_u8)
+    end
+
+    private def write_string_array_fast(writer : FastWriter, items : Array(String)) : Nil
+      writer.write_byte('['.ord.to_u8)
+      items.each_with_index do |item, idx|
+        writer.write_byte(','.ord.to_u8) if idx > 0
+        writer.write_string(item)
+      end
+      writer.write_byte(']'.ord.to_u8)
+    end
+
     private def blank?(list : Array(String)?) : Bool
       list.nil? || list.empty?
     end
@@ -85,6 +122,51 @@ module JSONAPI
       end
     end
 
+    def write_fast(writer : FastWriter) : Nil
+      writer.write_raw(%({"href":))
+      writer.write_string(@href)
+      write_optional_fast(writer, "rel", @rel)
+      write_fast_rest(writer)
+      writer.write_byte('}'.ord.to_u8)
+    end
+
+    private def write_fast_rest(writer : FastWriter) : Nil
+      if desc = @describedby
+        writer.write_raw(%(,"describedby":))
+        LinksWriter.write_value_fast(writer, desc)
+      end
+      write_optional_fast(writer, "title", @title)
+      write_optional_fast(writer, "type", @type)
+      write_hreflang_fast(writer)
+      if (meta = @meta) && !meta.empty?
+        writer.write_raw(%(,"meta":))
+        writer.write_meta(meta)
+      end
+    end
+
+    private def write_optional_fast(writer : FastWriter, key : String, value : String?) : Nil
+      return unless value
+      writer.write_byte(','.ord.to_u8)
+      writer.write_key(key)
+      writer.write_string(value)
+    end
+
+    private def write_hreflang_fast(writer : FastWriter) : Nil
+      case lang = @hreflang
+      when String
+        writer.write_raw(%(,"hreflang":))
+        writer.write_string(lang)
+      when Array(String)
+        return if lang.empty?
+        writer.write_raw(%(,"hreflang":[))
+        lang.each_with_index do |item, idx|
+          writer.write_byte(','.ord.to_u8) if idx > 0
+          writer.write_string(item)
+        end
+        writer.write_byte(']'.ord.to_u8)
+      end
+    end
+
     private def write_optional(json : JSON::Builder, key : String, value : String?) : Nil
       json.field(key, value) if value
     end
@@ -116,6 +198,26 @@ module JSONAPI
       when Nil        then json.null
       when String     then json.string(link)
       when LinkObject then link.to_json(json)
+      end
+    end
+
+    def self.write_fast(writer : FastWriter, links : Links) : Nil
+      writer.write_byte('{'.ord.to_u8)
+      first = true
+      links.each do |key, link|
+        writer.write_byte(','.ord.to_u8) unless first
+        first = false
+        writer.write_key(key)
+        write_value_fast(writer, link)
+      end
+      writer.write_byte('}'.ord.to_u8)
+    end
+
+    def self.write_value_fast(writer : FastWriter, link : Link) : Nil
+      case link
+      when Nil        then writer.write_raw("null")
+      when String     then writer.write_string(link)
+      when LinkObject then link.write_fast(writer)
       end
     end
   end

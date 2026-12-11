@@ -1,5 +1,40 @@
 require "../spec_helper"
 
+private struct FastEdgeCaseResource
+  include JSONAPI::Resource
+
+  jsonapi_type "widgets"
+  jsonapi_attributes :title, :count, :ratio, :nothing, :tags, :extra, :created_at
+  jsonapi_attribute :active { active? }
+
+  getter id : String
+  getter title : String
+  getter count : Int32
+  getter ratio : Float64
+  getter? active : Bool
+  getter nothing : Nil
+  getter tags : Array(String)
+  getter extra : Hash(String, Int32)
+  getter created_at : Time
+
+  def initialize(
+    @id : String,
+    @title : String,
+    @count : Int32,
+    @ratio : Float64,
+    @active : Bool,
+    @nothing : Nil,
+    @tags : Array(String),
+    @extra : Hash(String, Int32),
+    @created_at : Time,
+  )
+  end
+
+  def jsonapi_id : String
+    @id
+  end
+end
+
 describe JSONAPI::Serializer do
   it "serializes a single resource with jsonapi 1.1 version, attributes, relationships, and links" do
     author = AuthorResource.new(9, "Dan", "Gebhardt", "@dgeb")
@@ -190,5 +225,33 @@ describe JSONAPI::Serializer do
     linkage_doc["links"]["next"].raw.should be_nil
     linkage_doc["links"]["about"]["describedby"]["href"].as_s.should eq("https://example.com/schema")
     linkage_doc["links"]["about"]["hreflang"].as_a.map(&.as_s).should eq(["en-US", "fr"])
+  end
+
+  it "escapes control characters, quotes, backslashes, UTF-8, and mixed value types cleanly via FastWriter" do
+    tricky = "Quote:\" Slash:\\ Tab:\t Newline:\n CR:\r BS:\b FF:\f Nul:\u0000 UnitSep:\u001f UTF8: café 日本語 🚀"
+    ts = Time.utc(2026, 12, 11, 3, 30, 0)
+    widget = FastEdgeCaseResource.new(
+      id: "w-1",
+      title: tricky,
+      count: 42,
+      ratio: 3.14,
+      active: true,
+      nothing: nil,
+      tags: ["a\"b", "c\\d"],
+      extra: {"alpha" => 1, "beta" => 2},
+      created_at: ts,
+    )
+
+    raw = JSONAPI.serialize(widget)
+    parsed = JSON.parse(raw)
+    attrs = parsed["data"]["attributes"]
+    attrs["title"].as_s.should eq(tricky)
+    attrs["count"].as_i.should eq(42)
+    attrs["ratio"].as_f.should be_close(3.14, 0.0001)
+    attrs["active"].as_bool.should be_true
+    attrs["nothing"].raw.should be_nil
+    attrs["tags"].as_a.map(&.as_s).should eq(["a\"b", "c\\d"])
+    attrs["extra"]["alpha"].as_i.should eq(1)
+    attrs["created_at"].as_s.should eq("2026-12-11T03:30:00Z")
   end
 end

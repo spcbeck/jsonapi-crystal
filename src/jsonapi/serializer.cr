@@ -1,4 +1,5 @@
 require "json"
+require "./fast_writer"
 require "./include_tree"
 require "./links"
 require "./query_params"
@@ -6,7 +7,7 @@ require "./resource"
 require "./version"
 
 module JSONAPI
-  # Streaming JSON:API v1.1 serializer using `JSON::Builder`.
+  # Streaming JSON:API v1.1 serializer backed by `JSONAPI::FastWriter`.
   module Serializer
     def self.serialize(
       data : (Resource | Enumerable(Resource))?,
@@ -18,7 +19,7 @@ module JSONAPI
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : String
-      String.build do |io|
+      String.build(512) do |io|
         serialize(
           io,
           data,
@@ -47,16 +48,18 @@ module JSONAPI
       resolved_includes = includes || query.try(&.includes)
       resolved_fields = to_field_sets(fields || query.try(&.fields))
       include_tree = IncludeTree.parse(resolved_includes)
-      collector = IncludeCollector.new
+      collector = include_tree.empty? ? nil : IncludeCollector.new
 
-      JSON.build(io) do |json|
-        json.object do
-          write_jsonapi_member(json, jsonapi, include_version)
-          write_primary_data(json, data, resolved_fields, include_tree, collector)
-          write_included(json, resolved_fields, collector) unless collector.empty?
-          write_envelope_extras(json, links, meta)
-        end
+      writer = FastWriter.new(io)
+      writer.write_byte('{'.ord.to_u8)
+      wrote = write_jsonapi_member(writer, jsonapi, include_version)
+      writer.write_byte(','.ord.to_u8) if wrote
+      write_primary_data(writer, data, resolved_fields, include_tree, collector)
+      if collector && !collector.empty?
+        write_included(writer, resolved_fields, collector)
       end
+      write_envelope_extras(writer, links, meta)
+      writer.write_byte('}'.ord.to_u8)
     end
 
     def self.serialize_meta(
@@ -65,7 +68,7 @@ module JSONAPI
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : String
-      String.build do |io|
+      String.build(256) do |io|
         serialize_meta(io, meta, links: links, include_version: include_version, jsonapi: jsonapi)
       end
     end
@@ -77,15 +80,19 @@ module JSONAPI
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : Nil
-      JSON.build(io) do |json|
-        json.object do
-          write_jsonapi_member(json, jsonapi, include_version)
-          if links
-            json.field("links") { LinksWriter.write(json, links) } unless links.empty?
-          end
-          json.field("meta") { meta.to_json(json) }
-        end
+      writer = FastWriter.new(io)
+      writer.write_byte('{'.ord.to_u8)
+      wrote = write_jsonapi_member(writer, jsonapi, include_version)
+      if links && !links.empty?
+        writer.write_byte(','.ord.to_u8) if wrote
+        writer.write_raw(%("links":))
+        LinksWriter.write_fast(writer, links)
+        wrote = true
       end
+      writer.write_byte(','.ord.to_u8) if wrote
+      writer.write_raw(%("meta":))
+      writer.write_meta(meta)
+      writer.write_byte('}'.ord.to_u8)
     end
 
     def self.serialize_linkage(
@@ -95,7 +102,7 @@ module JSONAPI
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : String
-      String.build do |io|
+      String.build(256) do |io|
         serialize_linkage(
           io,
           data,
@@ -115,24 +122,26 @@ module JSONAPI
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : Nil
-      JSON.build(io) do |json|
-        json.object do
-          write_jsonapi_member(json, jsonapi, include_version)
-          json.field("data") do
-            case data
-            when Nil
-              json.null
-            when Resource
-              RelationshipWriter.write_identifier(json, data)
-            else
-              json.array do
-                data.each { |item| RelationshipWriter.write_identifier(json, item) }
-              end
-            end
-          end
-          write_envelope_extras(json, links, meta)
+      writer = FastWriter.new(io)
+      writer.write_byte('{'.ord.to_u8)
+      wrote = write_jsonapi_member(writer, jsonapi, include_version)
+      writer.write_byte(','.ord.to_u8) if wrote
+      writer.write_raw(%("data":))
+      case data
+      when Nil
+        writer.write_raw("null")
+      when Resource
+        RelationshipWriter.write_identifier(writer, data)
+      else
+        writer.write_byte('['.ord.to_u8)
+        data.each_with_index do |item, idx|
+          writer.write_byte(','.ord.to_u8) if idx > 0
+          RelationshipWriter.write_identifier(writer, item)
         end
+        writer.write_byte(']'.ord.to_u8)
       end
+      write_envelope_extras(writer, links, meta)
+      writer.write_byte('}'.ord.to_u8)
     end
 
     private def self.to_field_sets(
@@ -149,69 +158,76 @@ module JSONAPI
     end
 
     private def self.write_jsonapi_member(
-      json : JSON::Builder,
+      writer : FastWriter,
       jsonapi : JsonApiObject?,
       include_version : Bool,
-    ) : Nil
+    ) : Bool
       if obj = jsonapi
-        json.field("jsonapi") { obj.to_json(json) } unless obj.empty?
+        return false if obj.empty?
+        writer.write_raw(%("jsonapi":))
+        obj.write_fast(writer)
+        true
       elsif include_version
-        json.field("jsonapi") do
-          json.object { json.field("version", SPEC_VERSION) }
-        end
+        writer.write_raw(%("jsonapi":{"version":"#{SPEC_VERSION}"}))
+        true
+      else
+        false
       end
     end
 
     private def self.write_envelope_extras(
-      json : JSON::Builder,
+      writer : FastWriter,
       links : Links?,
       meta : Meta?,
     ) : Nil
-      if links
-        json.field("links") { LinksWriter.write(json, links) } unless links.empty?
+      if links && !links.empty?
+        writer.write_raw(%(,"links":))
+        LinksWriter.write_fast(writer, links)
       end
-      if meta
-        json.field("meta") { meta.to_json(json) } unless meta.empty?
+      if meta && !meta.empty?
+        writer.write_raw(%(,"meta":))
+        writer.write_meta(meta)
       end
     end
 
     private def self.write_primary_data(
-      json : JSON::Builder,
+      writer : FastWriter,
       data : (Resource | Enumerable(Resource))?,
       fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
       include_tree : IncludeTree,
-      collector : IncludeCollector,
+      collector : IncludeCollector?,
     ) : Nil
-      json.field("data") do
-        case data
-        when Nil
-          json.null
-        when Resource
-          collector.mark_primary(data)
-          data.write_jsonapi_resource(json, fields, include_tree, collector)
-        else
-          json.array do
-            data.each do |resource|
-              collector.mark_primary(resource)
-              resource.write_jsonapi_resource(json, fields, include_tree, collector)
-            end
-          end
+      writer.write_raw(%("data":))
+      case data
+      when Nil
+        writer.write_raw("null")
+      when Resource
+        collector.try(&.mark_primary(data))
+        data.write_jsonapi_resource(writer, fields, include_tree, collector)
+      else
+        writer.write_byte('['.ord.to_u8)
+        data.each_with_index do |resource, idx|
+          writer.write_byte(','.ord.to_u8) if idx > 0
+          collector.try(&.mark_primary(resource))
+          resource.write_jsonapi_resource(writer, fields, include_tree, collector)
         end
+        writer.write_byte(']'.ord.to_u8)
       end
     end
 
     private def self.write_included(
-      json : JSON::Builder,
+      writer : FastWriter,
       fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
       collector : IncludeCollector,
     ) : Nil
-      json.field("included") do
-        json.array do
-          collector.drain do |resource, subtree|
-            resource.write_jsonapi_resource(json, fields, subtree, collector)
-          end
-        end
+      writer.write_raw(%(,"included":[))
+      idx = 0
+      collector.drain do |resource, subtree|
+        writer.write_byte(','.ord.to_u8) if idx > 0
+        resource.write_jsonapi_resource(writer, fields, subtree, collector)
+        idx += 1
       end
+      writer.write_byte(']'.ord.to_u8)
     end
   end
 end

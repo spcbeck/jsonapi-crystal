@@ -1,4 +1,5 @@
 require "json"
+require "./fast_writer"
 require "./include_tree"
 require "./links"
 
@@ -83,6 +84,18 @@ module JSONAPI
       nil
     end
 
+    # Fallback streaming hook for custom `Resource` implementations without `macro finished`.
+    def write_jsonapi_resource(
+      writer : FastWriter,
+      fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
+      include_tree : IncludeTree,
+      collector : IncludeCollector?,
+    ) : Nil
+      JSON.build(writer.io) do |json|
+        write_jsonapi_resource(json, fields, include_tree, collector)
+      end
+    end
+
     macro included
       JSONAPI_ATTRS = [] of {String, String}
       JSONAPI_RELS  = [] of {String, String, Symbol}
@@ -105,6 +118,20 @@ module JSONAPI
             \{% end %}
           end
 
+          def write_jsonapi_attributes(writer : JSONAPI::FastWriter, allowed : (Array(String) | Set(String))?) : Nil
+            wrote_attr = false
+            \{% for pair in JSONAPI_ATTRS %}
+              \{% key = pair[0] %}
+              \{% getter_name = pair[1] %}
+              if allowed.nil? || allowed.includes?(\{{ key }})
+                writer.write_byte(','.ord.to_u8) if wrote_attr
+                writer.write_raw(\{{ "\"#{key.id}\":" }})
+                writer.write_value(\{{ getter_name.id }})
+                wrote_attr = true
+              end
+            \{% end %}
+          end
+
           def has_jsonapi_attributes?(allowed : (Array(String) | Set(String))?) : Bool
             \{% if JSONAPI_ATTRS.empty? %}
               false
@@ -121,7 +148,7 @@ module JSONAPI
             json : JSON::Builder,
             allowed : (Array(String) | Set(String))?,
             include_tree : JSONAPI::IncludeTree,
-            collector : JSONAPI::IncludeCollector,
+            collector : JSONAPI::IncludeCollector?,
           ) : Nil
             \{% for rel in JSONAPI_RELS %}
               \{% key = rel[0] %}
@@ -140,7 +167,38 @@ module JSONAPI
                   \{% end %}
                 end
               end
-              if target && include_tree.includes?(\{{ key }})
+              if collector && target && include_tree.includes?(\{{ key }})
+                collector.enqueue_target(target, include_tree.subtree(\{{ key }}))
+              end
+            \{% end %}
+          end
+
+          def write_jsonapi_relationships(
+            writer : JSONAPI::FastWriter,
+            allowed : (Array(String) | Set(String))?,
+            include_tree : JSONAPI::IncludeTree,
+            collector : JSONAPI::IncludeCollector?,
+          ) : Nil
+            wrote_rel = false
+            \{% for rel in JSONAPI_RELS %}
+              \{% key = rel[0] %}
+              \{% getter_name = rel[1] %}
+              \{% kind = rel[2] %}
+              target = \{{ getter_name.id }}
+              show_rel = allowed.nil? || allowed.includes?(\{{ key }})
+              if show_rel
+                writer.write_byte(','.ord.to_u8) if wrote_rel
+                writer.write_raw(\{{ "\"#{key.id}\":" }})
+                rel_links = jsonapi_relationship_links(\{{ key }})
+                rel_meta = jsonapi_relationship_meta(\{{ key }})
+                \{% if kind == :one %}
+                  JSONAPI::RelationshipWriter.write_to_one(writer, target, rel_links, rel_meta)
+                \{% else %}
+                  JSONAPI::RelationshipWriter.write_to_many(writer, target, rel_links, rel_meta)
+                \{% end %}
+                wrote_rel = true
+              end
+              if collector && target && include_tree.includes?(\{{ key }})
                 collector.enqueue_target(target, include_tree.subtree(\{{ key }}))
               end
             \{% end %}
@@ -160,9 +218,9 @@ module JSONAPI
 
           def enqueue_jsonapi_includes(
             include_tree : JSONAPI::IncludeTree,
-            collector : JSONAPI::IncludeCollector,
+            collector : JSONAPI::IncludeCollector?,
           ) : Nil
-            return if include_tree.empty?
+            return if collector.nil? || include_tree.empty?
             \{% for rel in JSONAPI_RELS %}
               \{% key = rel[0] %}
               \{% getter_name = rel[1] %}
@@ -179,7 +237,7 @@ module JSONAPI
             json : JSON::Builder,
             fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
             include_tree : JSONAPI::IncludeTree,
-            collector : JSONAPI::IncludeCollector,
+            collector : JSONAPI::IncludeCollector?,
           ) : Nil
             type_name = jsonapi_type
             allowed = fields.try(&.[type_name]?)
@@ -213,6 +271,55 @@ module JSONAPI
                 json.field("meta") { meta.to_json(json) } unless meta.empty?
               end
             end
+          end
+
+          def write_jsonapi_resource(
+            writer : JSONAPI::FastWriter,
+            fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
+            include_tree : JSONAPI::IncludeTree,
+            collector : JSONAPI::IncludeCollector?,
+          ) : Nil
+            type_name = jsonapi_type
+            allowed = fields.try(&.[type_name]?)
+            rid = jsonapi_id
+            lid = jsonapi_lid
+
+            writer.write_raw(%({"type":))
+            writer.write_string(type_name)
+            if !rid.empty? || lid.nil? || lid.empty?
+              writer.write_raw(%(,"id":))
+              writer.write_string(rid)
+            end
+            if lid && !lid.empty?
+              writer.write_raw(%(,"lid":))
+              writer.write_string(lid)
+            end
+
+            if has_jsonapi_attributes?(allowed)
+              writer.write_raw(%(,"attributes":{))
+              write_jsonapi_attributes(writer, allowed)
+              writer.write_byte('}'.ord.to_u8)
+            end
+
+            if has_jsonapi_relationships?(allowed)
+              writer.write_raw(%(,"relationships":{))
+              write_jsonapi_relationships(writer, allowed, include_tree, collector)
+              writer.write_byte('}'.ord.to_u8)
+            else
+              enqueue_jsonapi_includes(include_tree, collector)
+            end
+
+            if (links = jsonapi_links) && !links.empty?
+              writer.write_raw(%(,"links":))
+              JSONAPI::LinksWriter.write_fast(writer, links)
+            end
+
+            if (meta = jsonapi_meta) && !meta.empty?
+              writer.write_raw(%(,"meta":))
+              writer.write_meta(meta)
+            end
+
+            writer.write_byte('}'.ord.to_u8)
           end
         \{% end %}
       end
@@ -417,6 +524,135 @@ module JSONAPI
             data.each { |item| write_identifier(json, item) }
           end
         end
+      end
+    end
+
+    def self.write_to_one(
+      writer : FastWriter,
+      target : (Resource | Relationship)?,
+      links : Links? = nil,
+      meta : Meta? = nil,
+    ) : Nil
+      case target
+      when Relationship
+        write_relationship(writer, target, links, meta)
+      else
+        write_envelope(writer, links, meta) do
+          writer.write_raw(%("data":))
+          if target
+            write_identifier(writer, target)
+          else
+            writer.write_raw("null")
+          end
+        end
+      end
+    end
+
+    def self.write_to_many(
+      writer : FastWriter,
+      targets,
+      links : Links? = nil,
+      meta : Meta? = nil,
+    ) : Nil
+      case targets
+      when Relationship
+        write_relationship(writer, targets, links, meta)
+      else
+        write_envelope(writer, links, meta) do
+          writer.write_raw(%("data":[))
+          if targets
+            targets.each_with_index do |item, idx|
+              writer.write_byte(','.ord.to_u8) if idx > 0
+              write_identifier(writer, item)
+            end
+          end
+          writer.write_byte(']'.ord.to_u8)
+        end
+      end
+    end
+
+    def self.write_relationship(
+      writer : FastWriter,
+      rel : Relationship,
+      extra_links : Links? = nil,
+      extra_meta : Meta? = nil,
+    ) : Nil
+      merged_links = rel.links || extra_links
+      merged_meta = rel.meta || extra_meta
+
+      write_envelope(writer, merged_links, merged_meta, writes_body: rel.include_data?) do
+        write_relationship_data(writer, rel.data, rel.to_many?)
+      end
+    end
+
+    def self.write_identifier(writer : FastWriter, target : Resource) : Nil
+      rid = target.jsonapi_id
+      lid = target.jsonapi_lid
+
+      writer.write_raw(%({"type":))
+      writer.write_string(target.jsonapi_type)
+      if !rid.empty? || lid.nil? || lid.empty?
+        writer.write_raw(%(,"id":))
+        writer.write_string(rid)
+      end
+      if lid && !lid.empty?
+        writer.write_raw(%(,"lid":))
+        writer.write_string(lid)
+      end
+      if target.is_a?(ResourceRef)
+        if (meta = target.jsonapi_meta) && !meta.empty?
+          writer.write_raw(%(,"meta":))
+          writer.write_meta(meta)
+        end
+      end
+      writer.write_byte('}'.ord.to_u8)
+    end
+
+    private def self.write_envelope(
+      writer : FastWriter,
+      links : Links?,
+      meta : Meta?,
+      writes_body : Bool = true,
+      &
+    ) : Nil
+      writer.write_byte('{'.ord.to_u8)
+      wrote = false
+      if links && !links.empty?
+        writer.write_raw(%("links":))
+        LinksWriter.write_fast(writer, links)
+        wrote = true
+      end
+      if writes_body
+        writer.write_byte(','.ord.to_u8) if wrote
+        yield
+        wrote = true
+      end
+      if meta && !meta.empty?
+        writer.write_byte(','.ord.to_u8) if wrote
+        writer.write_raw(%("meta":))
+        writer.write_meta(meta)
+      end
+      writer.write_byte('}'.ord.to_u8)
+    end
+
+    private def self.write_relationship_data(
+      writer : FastWriter,
+      data : (Resource | Enumerable(Resource))?,
+      to_many : Bool,
+    ) : Nil
+      writer.write_raw(%("data":))
+      case data
+      when Nil
+        writer.write_raw(to_many ? "[]" : "null")
+      when Resource
+        write_identifier(writer, data)
+      else
+        writer.write_byte('['.ord.to_u8)
+        data.each_with_index do |item, idx|
+          writer.write_byte(','.ord.to_u8) if idx > 0
+          write_identifier(writer, item)
+        end
+        writer.write_byte(']'.ord.to_u8)
       end
     end
   end

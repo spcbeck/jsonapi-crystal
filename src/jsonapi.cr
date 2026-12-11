@@ -1,4 +1,5 @@
 require "./jsonapi/version"
+require "./jsonapi/fast_writer"
 require "./jsonapi/links"
 require "./jsonapi/error"
 require "./jsonapi/query_params"
@@ -171,7 +172,9 @@ module JSONAPI
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
-    write_jsonapi_response(context, status) do |buffer|
+    has_includes = !(includes.nil? || includes.empty?) || !(query.nil? || query.includes.empty?)
+    cap = estimate_response_capacity(data, has_includes)
+    write_jsonapi_response(context, status, cap) do |buffer|
       Serializer.serialize(
         buffer,
         data,
@@ -265,12 +268,25 @@ module JSONAPI
     end
   end
 
+  private def self.estimate_response_capacity(
+    data : (Resource | Enumerable(Resource))?,
+    has_includes : Bool,
+  ) : Int32
+    if data.is_a?(Enumerable) && data.responds_to?(:size)
+      per_item = has_includes ? 400 : 200
+      Math.min(65_536, Math.max(512, data.size * per_item + 512))
+    else
+      1024
+    end
+  end
+
   private def self.write_jsonapi_response(
     context : HTTP::Server::Context,
     status : HTTP::Status,
+    initial_capacity : Int32 = 512,
     & : IO::Memory -> Nil
   ) : Nil
-    buffer = IO::Memory.new(512)
+    buffer = IO::Memory.new(initial_capacity)
     yield buffer
     response = context.response
     response.status = status
