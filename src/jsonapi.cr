@@ -157,7 +157,8 @@ module JSONAPI
     QueryParams.parse(source)
   end
 
-  # Writes a JSON:API response document with `application/vnd.api+json` directly to `context.response`.
+  # Writes a JSON:API response document with `application/vnd.api+json` and explicit
+  # `Content-Length` to `context.response`.
   def self.render(
     context : HTTP::Server::Context,
     data : (Resource | Enumerable(Resource))?,
@@ -170,19 +171,19 @@ module JSONAPI
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
-    context.response.status = status
-    context.response.content_type = MEDIA_TYPE
-    Serializer.serialize(
-      context.response,
-      data,
-      includes: includes,
-      fields: fields,
-      query: query,
-      links: links,
-      meta: meta,
-      include_version: include_version,
-      jsonapi: jsonapi,
-    )
+    write_jsonapi_response(context, status) do |buffer|
+      Serializer.serialize(
+        buffer,
+        data,
+        includes: includes,
+        fields: fields,
+        query: query,
+        links: links,
+        meta: meta,
+        include_version: include_version,
+        jsonapi: jsonapi,
+      )
+    end
   end
 
   # Writes a meta-only JSON:API response document directly to `context.response`.
@@ -194,15 +195,15 @@ module JSONAPI
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
-    context.response.status = status
-    context.response.content_type = MEDIA_TYPE
-    Serializer.serialize_meta(
-      context.response,
-      meta,
-      links: links,
-      include_version: include_version,
-      jsonapi: jsonapi,
-    )
+    write_jsonapi_response(context, status) do |buffer|
+      Serializer.serialize_meta(
+        buffer,
+        meta,
+        links: links,
+        include_version: include_version,
+        jsonapi: jsonapi,
+      )
+    end
   end
 
   # Writes a relationship linkage document directly to `context.response`.
@@ -215,16 +216,16 @@ module JSONAPI
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
-    context.response.status = status
-    context.response.content_type = MEDIA_TYPE
-    Serializer.serialize_linkage(
-      context.response,
-      data,
-      links: links,
-      meta: meta,
-      include_version: include_version,
-      jsonapi: jsonapi,
-    )
+    write_jsonapi_response(context, status) do |buffer|
+      Serializer.serialize_linkage(
+        buffer,
+        data,
+        links: links,
+        meta: meta,
+        include_version: include_version,
+        jsonapi: jsonapi,
+      )
+    end
   end
 
   # Writes a `JSONAPI::Error` exception as a JSON:API error response document.
@@ -253,14 +254,28 @@ module JSONAPI
     meta : Meta? = nil,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
-    context.response.status = status
-    context.response.content_type = MEDIA_TYPE
-    ErrorDocument.new(
-      errors,
-      include_version: include_version,
-      links: links,
-      meta: meta,
-      jsonapi: jsonapi,
-    ).to_json(context.response)
+    write_jsonapi_response(context, status) do |buffer|
+      ErrorDocument.new(
+        errors,
+        include_version: include_version,
+        links: links,
+        meta: meta,
+        jsonapi: jsonapi,
+      ).to_json(buffer)
+    end
+  end
+
+  private def self.write_jsonapi_response(
+    context : HTTP::Server::Context,
+    status : HTTP::Status,
+    & : IO::Memory -> Nil
+  ) : Nil
+    buffer = IO::Memory.new(512)
+    yield buffer
+    response = context.response
+    response.status = status
+    response.content_type = MEDIA_TYPE
+    response.content_length = buffer.bytesize
+    response.write(buffer.to_slice)
   end
 end

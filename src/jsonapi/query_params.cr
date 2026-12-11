@@ -126,10 +126,12 @@ module JSONAPI
       allowed_params : Enumerable(String)?,
       errors : Array(ErrorObject),
     ) : Nil
+      return if @unknown_params.empty?
+
       if allowed = allowed_params
-        allowed_set = allowed.to_set
+        allowed_set = fast_lookup_set(allowed)
         @unknown_params.each do |param|
-          next if allowed_set.includes?(param)
+          next if contains_allowed?(allowed, allowed_set, param)
           append_unknown_param_error(param, errors)
         end
       elsif strict_params
@@ -150,9 +152,11 @@ module JSONAPI
     end
 
     private def validate_includes(allowed : Enumerable(String), errors : Array(ErrorObject)) : Nil
-      allowed_set = allowed.to_set
+      return if @includes.empty?
+
+      allowed_set = fast_lookup_set(allowed)
       @includes.each do |path|
-        next if allowed_set.includes?(path)
+        next if contains_allowed?(allowed, allowed_set, path)
         errors << ErrorObject.new(
           status: HTTP::Status::BAD_REQUEST,
           code: "invalid_include",
@@ -164,9 +168,11 @@ module JSONAPI
     end
 
     private def validate_sorts(allowed : Enumerable(String), errors : Array(ErrorObject)) : Nil
-      allowed_set = allowed.to_set
+      return if @sort.empty?
+
+      allowed_set = fast_lookup_set(allowed)
       @sort.each do |field|
-        next if allowed_set.includes?(field.name)
+        next if contains_allowed?(allowed, allowed_set, field.name)
         errors << ErrorObject.new(
           status: HTTP::Status::BAD_REQUEST,
           code: "invalid_sort",
@@ -178,9 +184,11 @@ module JSONAPI
     end
 
     private def validate_filters(allowed : Enumerable(String), errors : Array(ErrorObject)) : Nil
-      allowed_set = allowed.to_set
+      return if @filter.empty?
+
+      allowed_set = fast_lookup_set(allowed)
       @filter.each_key do |name|
-        next if allowed_set.includes?(name)
+        next if contains_allowed?(allowed, allowed_set, name)
         errors << ErrorObject.new(
           status: HTTP::Status::BAD_REQUEST,
           code: "invalid_filter",
@@ -192,6 +200,8 @@ module JSONAPI
     end
 
     private def validate_fields(allowed : Hash(String, Array(String)), errors : Array(ErrorObject)) : Nil
+      return if @fields.empty?
+
       @fields.each do |type_name, requested|
         permitted = allowed[type_name]?
         if permitted.nil?
@@ -205,9 +215,9 @@ module JSONAPI
           next
         end
 
-        permitted_set = permitted.to_set
+        permitted_set = fast_lookup_set(permitted)
         requested.each do |field_name|
-          next if permitted_set.includes?(field_name)
+          next if contains_allowed?(permitted, permitted_set, field_name)
           errors << ErrorObject.new(
             status: HTTP::Status::BAD_REQUEST,
             code: "invalid_fields",
@@ -216,6 +226,25 @@ module JSONAPI
             source: ErrorSource.new(parameter: "fields[#{type_name}]"),
           )
         end
+      end
+    end
+
+    private def fast_lookup_set(allowed : Enumerable(String)) : Set(String)?
+      return allowed if allowed.is_a?(Set(String))
+      return if allowed.is_a?(Array(String)) && allowed.size <= 8
+
+      allowed.to_set
+    end
+
+    private def contains_allowed?(
+      allowed : Enumerable(String),
+      allowed_set : Set(String)?,
+      value : String,
+    ) : Bool
+      if allowed_set
+        allowed_set.includes?(value)
+      else
+        allowed.includes?(value)
       end
     end
 

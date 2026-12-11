@@ -137,8 +137,9 @@ module JSONAPI
 
     private def self.to_field_sets(
       fields : Hash(String, Array(String))?,
-    ) : Hash(String, Set(String))?
+    ) : (Hash(String, Array(String)) | Hash(String, Set(String)))?
       return if fields.nil? || fields.empty?
+      return fields unless fields.each_value.any? { |names| names.size > 8 }
 
       result = Hash(String, Set(String)).new(initial_capacity: fields.size)
       fields.each do |type_name, names|
@@ -177,7 +178,7 @@ module JSONAPI
     private def self.write_primary_data(
       json : JSON::Builder,
       data : (Resource | Enumerable(Resource))?,
-      fields : Hash(String, Set(String))?,
+      fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
       include_tree : IncludeTree,
       collector : IncludeCollector,
     ) : Nil
@@ -201,7 +202,7 @@ module JSONAPI
 
     private def self.write_included(
       json : JSON::Builder,
-      fields : Hash(String, Set(String))?,
+      fields : (Hash(String, Array(String)) | Hash(String, Set(String)))?,
       collector : IncludeCollector,
     ) : Nil
       json.field("included") do

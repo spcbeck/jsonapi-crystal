@@ -135,34 +135,40 @@ module JSONAPI
       raise ArgumentError.new("per_page must be >= 1") if per_page < 1
 
       total_pages = Math.max(1, ((total_count.to_i64 + per_page - 1) // per_page).to_i32)
-      links = Links.new
-      links["self"] = page_url(base_url, page, per_page, query)
-      links["first"] = page_url(base_url, 1, per_page, query)
+      base_prefix = build_base_prefix(base_url, query)
+
+      links = Links.new(initial_capacity: 5)
+      links["self"] = page_url(base_prefix, page, per_page)
+      links["first"] = page_url(base_prefix, 1, per_page)
       if page > 1
-        links["prev"] = page_url(base_url, page - 1, per_page, query)
+        links["prev"] = page_url(base_prefix, page - 1, per_page)
       elsif include_null_links
         links["prev"] = nil
       end
       if page < total_pages
-        links["next"] = page_url(base_url, page + 1, per_page, query)
+        links["next"] = page_url(base_prefix, page + 1, per_page)
       elsif include_null_links
         links["next"] = nil
       end
-      links["last"] = page_url(base_url, total_pages, per_page, query)
+      links["last"] = page_url(base_prefix, total_pages, per_page)
       links
     end
 
-    private def self.page_url(
-      base_url : String,
-      page_num : Int32,
-      per_page : Int32,
-      query : URI::Params?,
-    ) : String
-      params = query ? query.dup : URI::Params.new
-      params["page[number]"] = page_num.to_s
-      params["page[size]"] = per_page.to_s
-      encoded = params.to_s
-      encoded.empty? ? base_url : "#{base_url}?#{encoded}"
+    private def self.build_base_prefix(base_url : String, query : URI::Params?) : String
+      return "#{base_url}?" if query.nil? || query.empty?
+
+      encoded = URI::Params.build do |form|
+        query.each do |key, value|
+          next if key == "page[number]" || key == "page[size]"
+          form.add(key, value)
+        end
+      end
+
+      encoded.empty? ? "#{base_url}?" : "#{base_url}?#{encoded}&"
+    end
+
+    private def self.page_url(base_prefix : String, page_num : Int32, per_page : Int32) : String
+      "#{base_prefix}page%5Bnumber%5D=#{page_num}&page%5Bsize%5D=#{per_page}"
     end
   end
 end
