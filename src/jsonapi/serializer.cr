@@ -14,7 +14,7 @@ module JSONAPI
       includes : Enumerable(String)? = nil,
       fields : Hash(String, Array(String))? = nil,
       query : QueryParams? = nil,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
@@ -40,7 +40,7 @@ module JSONAPI
       includes : Enumerable(String)? = nil,
       fields : Hash(String, Array(String))? = nil,
       query : QueryParams? = nil,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
@@ -64,7 +64,7 @@ module JSONAPI
 
     def self.serialize_meta(
       meta : Meta,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : String
@@ -76,7 +76,7 @@ module JSONAPI
     def self.serialize_meta(
       io : IO,
       meta : Meta,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : Nil
@@ -97,7 +97,7 @@ module JSONAPI
 
     def self.serialize_linkage(
       data : (Resource | Enumerable(Resource))?,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
@@ -117,7 +117,7 @@ module JSONAPI
     def self.serialize_linkage(
       io : IO,
       data : (Resource | Enumerable(Resource))?,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
@@ -177,7 +177,7 @@ module JSONAPI
 
     private def self.write_envelope_extras(
       writer : FastWriter,
-      links : Links?,
+      links : LinksInput?,
       meta : Meta?,
     ) : Nil
       if links && !links.empty?

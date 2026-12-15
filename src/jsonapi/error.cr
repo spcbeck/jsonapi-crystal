@@ -74,9 +74,10 @@ module JSONAPI
       @title : String? = nil,
       @detail : String? = nil,
       @source : ErrorSource? = nil,
-      @links : Links? = nil,
+      links : LinksInput? = nil,
       @meta : Meta? = nil,
     )
+      @links = LinksWriter.normalize(links)
       @status = case status
                 when HTTP::Status then status.code.to_s
                 when Int32        then status.to_s
@@ -136,10 +137,11 @@ module JSONAPI
     def initialize(
       @errors : Array(ErrorObject),
       @include_version : Bool = true,
-      @links : Links? = nil,
+      links : LinksInput? = nil,
       @meta : Meta? = nil,
       @jsonapi : JsonApiObject? = nil,
     )
+      @links = LinksWriter.normalize(links)
     end
 
     def to_json(json : JSON::Builder) : Nil

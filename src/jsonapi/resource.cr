@@ -28,14 +28,15 @@ module JSONAPI
       @data : (Resource | Enumerable(Resource))?,
       @include_data : Bool,
       @to_many : Bool,
-      @links : Links? = nil,
+      links : LinksInput? = nil,
       @meta : Meta? = nil,
     )
+      @links = LinksWriter.normalize(links)
     end
 
     def self.to_one(
       data : Resource?,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
     ) : self
       new(data: data, include_data: true, to_many: false, links: links, meta: meta)
@@ -43,17 +44,17 @@ module JSONAPI
 
     def self.to_many(
       data : Enumerable(Resource)?,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
     ) : self
       new(data: data, include_data: true, to_many: true, links: links, meta: meta)
     end
 
-    def self.links_only(links : Links, meta : Meta? = nil) : self
+    def self.links_only(links : LinksInput, meta : Meta? = nil) : self
       new(data: nil, include_data: false, to_many: false, links: links, meta: meta)
     end
 
-    def self.meta_only(meta : Meta, links : Links? = nil) : self
+    def self.meta_only(meta : Meta, links : LinksInput? = nil) : self
       new(data: nil, include_data: false, to_many: false, links: links, meta: meta)
     end
   end
@@ -75,7 +76,7 @@ module JSONAPI
       nil
     end
 
-    def jsonapi_links : Links?
+    def jsonapi_links : LinksInput?
       nil
     end
 
@@ -84,7 +85,7 @@ module JSONAPI
     end
 
     # Optional per-relationship `links` keyed by relationship name.
-    def jsonapi_relationship_links(name : String) : Links?
+    def jsonapi_relationship_links(name : String) : LinksInput?
       nil
     end
 
@@ -255,10 +256,10 @@ module JSONAPI
             include_tree : JSONAPI::IncludeTree,
             collector : JSONAPI::IncludeCollector?,
           ) : Nil
-            type_name = jsonapi_type
+            type_name = self.jsonapi_type
             allowed = fields.try(&.[type_name]?)
-            rid = jsonapi_id
-            lid = jsonapi_lid
+            rid = self.jsonapi_id
+            lid = self.jsonapi_lid
 
             json.object do
               json.field("type", type_name)
@@ -295,10 +296,10 @@ module JSONAPI
             include_tree : JSONAPI::IncludeTree,
             collector : JSONAPI::IncludeCollector?,
           ) : Nil
-            type_name = jsonapi_type
+            type_name = self.jsonapi_type
             allowed = fields.try(&.[type_name]?)
-            rid = jsonapi_id
-            lid = jsonapi_lid
+            rid = self.jsonapi_id
+            lid = self.jsonapi_lid
 
             writer.write_raw(%({"type":))
             writer.write_string(type_name)
@@ -357,6 +358,19 @@ module JSONAPI
           {{ method_name.id }}.to_s
         {% else %}
           id.to_s
+        {% end %}
+      end
+    end
+
+    # Customizes the JSON:API v1.1 local identifier (`lid`) accessor (defaults to `nil`).
+    macro jsonapi_lid(method_name = nil, &block)
+      def jsonapi_lid : String?
+        {% if block %}
+          ({{ block.body }}).try(&.to_s)
+        {% elsif method_name %}
+          {{ method_name.id }}.try(&.to_s)
+        {% else %}
+          lid.try(&.to_s)
         {% end %}
       end
     end
@@ -441,7 +455,7 @@ module JSONAPI
     def self.write_to_one(
       json : JSON::Builder,
       target : (Resource | Relationship)?,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
     ) : Nil
       case target
@@ -463,7 +477,7 @@ module JSONAPI
     def self.write_to_many(
       json : JSON::Builder,
       targets,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
     ) : Nil
       case targets
@@ -483,7 +497,7 @@ module JSONAPI
     def self.write_relationship(
       json : JSON::Builder,
       rel : Relationship,
-      extra_links : Links? = nil,
+      extra_links : LinksInput? = nil,
       extra_meta : Meta? = nil,
     ) : Nil
       merged_links = rel.links || extra_links
@@ -512,7 +526,7 @@ module JSONAPI
       end
     end
 
-    private def self.write_envelope(json : JSON::Builder, links : Links?, meta : Meta?, &) : Nil
+    private def self.write_envelope(json : JSON::Builder, links : LinksInput?, meta : Meta?, &) : Nil
       json.object do
         if links
           json.field("links") { LinksWriter.write(json, links) } unless links.empty?
@@ -546,7 +560,7 @@ module JSONAPI
     def self.write_to_one(
       writer : FastWriter,
       target : (Resource | Relationship)?,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
     ) : Nil
       case target
@@ -567,7 +581,7 @@ module JSONAPI
     def self.write_to_many(
       writer : FastWriter,
       targets,
-      links : Links? = nil,
+      links : LinksInput? = nil,
       meta : Meta? = nil,
     ) : Nil
       case targets
@@ -590,7 +604,7 @@ module JSONAPI
     def self.write_relationship(
       writer : FastWriter,
       rel : Relationship,
-      extra_links : Links? = nil,
+      extra_links : LinksInput? = nil,
       extra_meta : Meta? = nil,
     ) : Nil
       merged_links = rel.links || extra_links
@@ -626,7 +640,7 @@ module JSONAPI
 
     private def self.write_envelope(
       writer : FastWriter,
-      links : Links?,
+      links : LinksInput?,
       meta : Meta?,
       writes_body : Bool = true,
       &

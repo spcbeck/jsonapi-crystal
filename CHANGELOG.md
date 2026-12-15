@@ -5,7 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.3] - 2026-12-15
+## [0.4.0] - 2026-12-15
+
+### Added
+
+- `JSONAPI::LinksInput` union so plain `Hash(String, String)` (and nullable/mixed link hashes) work directly anywhere `links:` or `jsonapi_links` / `jsonapi_relationship_links` is expected without `of String => JSONAPI::Link`.
+- `JSONAPI.meta(**values)` and `JSONAPI.meta(values : Hash(String, _))` helpers for building `JSONAPI::Meta` hashes without manual `JSON::Any.new` wrapping.
+- `expected_id : (String | Int)?` option on `JSONAPI.deserialize` and `Deserializer.parse` to enforce JSON:API §10.2 `409 Conflict` (`id_mismatch`) checks on `PATCH` requests, plus field-level `/data/attributes/<field>` JSON Pointers when `attributes_as(T)` catches `JSON::SerializableError`.
+- `jsonapi_lid` DSL macro on `JSONAPI::Resource` (supporting default `lid`, custom method name, and block form).
+- `JSONAPI::PaginationLinks.cursor` helper for building `self`, `prev`, and `next` cursor pagination links.
+- Runnable example server at `examples/articles_server.cr`.
 
 ### Fixed
 

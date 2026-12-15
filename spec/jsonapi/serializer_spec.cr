@@ -113,6 +113,55 @@ private struct DiamondProjectResource
   end
 end
 
+private struct MacroLidDefaultResource
+  include JSONAPI::Resource
+
+  jsonapi_type "items"
+  jsonapi_lid
+  jsonapi_attributes :name
+
+  getter id : String
+  getter lid : String?
+  getter name : String
+
+  def initialize(@id : String, @lid : String?, @name : String)
+  end
+
+  def jsonapi_links : JSONAPI::LinksInput?
+    {"self" => "/items/#{@id.empty? ? @lid : @id}"}
+  end
+end
+
+private struct MacroLidCustomResource
+  include JSONAPI::Resource
+
+  jsonapi_type "items"
+  jsonapi_lid :temp_id
+  jsonapi_attributes :name
+
+  getter id : String
+  getter temp_id : String?
+  getter name : String
+
+  def initialize(@id : String, @temp_id : String?, @name : String)
+  end
+end
+
+private struct MacroLidBlockResource
+  include JSONAPI::Resource
+
+  jsonapi_type "items"
+  jsonapi_lid { "local-#{@seq}" }
+  jsonapi_attributes :name
+
+  getter id : String
+  getter seq : Int32
+  getter name : String
+
+  def initialize(@id : String, @seq : Int32, @name : String)
+  end
+end
+
 private def capture_rendered_response(& : HTTP::Server::Context ->) : HTTP::Client::Response
   io = IO::Memory.new
   request = HTTP::Request.new("GET", "/api/test")
@@ -413,5 +462,59 @@ describe JSONAPI::Serializer do
     err_res.status.should eq(HTTP::Status::UNPROCESSABLE_ENTITY)
     err_res.headers["Content-Length"].should eq(err_res.body.bytesize.to_s)
     JSON.parse(err_res.body)["errors"][0]["title"].as_s.should eq("Invalid")
+  end
+
+  it "supports plain string link hashes, JSONAPI.meta, jsonapi_lid macro, and cursor pagination" do
+    item = MacroLidDefaultResource.new("", "tmp-1", "Draft")
+    custom = MacroLidCustomResource.new("9", "c-9", "Custom")
+    blocked = MacroLidBlockResource.new("", 7, "Blocked")
+
+    doc = JSON.parse(
+      JSONAPI.serialize(
+        [item, custom, blocked],
+        links: {"self" => "/items", "docs" => "https://example.com/docs"},
+        meta: JSONAPI.meta(
+          total: 3,
+          ok: true,
+          tags: ["a", "b"],
+          nested: {page: 1, label: "first"},
+          extra: {"build-id" => "v0.4.0"},
+        ),
+      )
+    )
+    doc["links"]["self"].as_s.should eq("/items")
+    doc["meta"]["total"].as_i.should eq(3)
+    doc["meta"]["tags"].as_a.map(&.as_s).should eq(["a", "b"])
+    doc["meta"]["nested"]["label"].as_s.should eq("first")
+    doc["meta"]["extra"]["build-id"].as_s.should eq("v0.4.0")
+    doc["data"][0]["lid"].as_s.should eq("tmp-1")
+    doc["data"][0]["links"]["self"].as_s.should eq("/items/tmp-1")
+    doc["data"][1]["lid"].as_s.should eq("c-9")
+    doc["data"][2]["lid"].as_s.should eq("local-7")
+
+    rel = JSONAPI::Relationship.to_one(custom, links: {"related" => "/items/9"})
+    rel.links.try(&.["related"]).should eq("/items/9")
+    links_only = JSONAPI::Relationship.links_only({"self" => nil, "about" => JSONAPI::LinkObject.new(href: "/about")})
+    links_only.links.try(&.has_key?("self")).should be_true
+    links_only.links.try(&.["self"]).should be_nil
+
+    cursor_links = JSONAPI::PaginationLinks.cursor(
+      "https://api.example.com/items?filter[active]=true&page[cursor]=old",
+      current_cursor: "a+b/c=",
+      next_cursor: "next=1",
+      prev_cursor: nil,
+      size: 25,
+      include_null_links: true,
+    )
+    cursor_links["self"].as(String).should contain("filter%5Bactive%5D=true")
+    cursor_links["self"].as(String).should contain("page%5Bcursor%5D=a%2Bb%2Fc%3D")
+    cursor_links["self"].as(String).should contain("page%5Bsize%5D=25")
+    cursor_links["next"].as(String).should contain("page%5Bcursor%5D=next%3D1")
+    cursor_links["prev"].should be_nil
+
+    bare_cursor = JSONAPI::PaginationLinks.cursor("https://api.example.com/items", next_cursor: "c2")
+    bare_cursor["self"].should eq("https://api.example.com/items")
+    bare_cursor["next"].should eq("https://api.example.com/items?page%5Bcursor%5D=c2")
+    bare_cursor.has_key?("prev").should be_false
   end
 end

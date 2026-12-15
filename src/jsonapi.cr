@@ -11,6 +11,24 @@ require "./jsonapi/media_type_handler"
 
 # Framework-agnostic JSON:API v1.1 (`application/vnd.api+json`) toolkit for Crystal.
 module JSONAPI
+  # Builds a `JSONAPI::Meta` hash from keyword arguments, wrapping values in `JSON::Any`.
+  def self.meta(**values) : Meta
+    result = Meta.new(initial_capacity: values.size)
+    values.each do |key, value|
+      result[key.to_s] = to_json_any(value)
+    end
+    result
+  end
+
+  # Builds a `JSONAPI::Meta` hash from a string-keyed `Hash`, wrapping values in `JSON::Any`.
+  def self.meta(values : Hash(String, _)) : Meta
+    result = Meta.new(initial_capacity: values.size)
+    values.each do |key, value|
+      result[key] = to_json_any(value)
+    end
+    result
+  end
+
   # Creates a lightweight `ResourceRef` for relationship linkage without loading the full target resource.
   def self.ref(
     type : String,
@@ -32,7 +50,7 @@ module JSONAPI
     includes : Enumerable(String)? = nil,
     fields : Hash(String, Array(String))? = nil,
     query : QueryParams? = nil,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -56,7 +74,7 @@ module JSONAPI
     includes : Enumerable(String)? = nil,
     fields : Hash(String, Array(String))? = nil,
     query : QueryParams? = nil,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -77,7 +95,7 @@ module JSONAPI
   # Serializes a meta-only JSON:API v1.1 document (`meta`, without a `data` member).
   def self.serialize_meta(
     meta : Meta,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : String
@@ -88,7 +106,7 @@ module JSONAPI
   def self.serialize_meta(
     io : IO,
     meta : Meta,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
@@ -98,7 +116,7 @@ module JSONAPI
   # Serializes a top-level relationship linkage document for relationship endpoints.
   def self.serialize_linkage(
     data : (Resource | Enumerable(Resource))?,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -116,7 +134,7 @@ module JSONAPI
   def self.serialize_linkage(
     io : IO,
     data : (Resource | Enumerable(Resource))?,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -136,8 +154,14 @@ module JSONAPI
     body : String | IO,
     expected_type : String? = nil,
     require_id : Bool = false,
+    expected_id : (String | Int)? = nil,
   ) : ResourceInput
-    Deserializer.parse(body, expected_type: expected_type, require_id: require_id)
+    Deserializer.parse(
+      body,
+      expected_type: expected_type,
+      require_id: require_id,
+      expected_id: expected_id,
+    )
   end
 
   # Parses and validates a top-level relationship linkage payload (`/relationships/*`).
@@ -167,7 +191,7 @@ module JSONAPI
     includes : Enumerable(String)? = nil,
     fields : Hash(String, Array(String))? = nil,
     query : QueryParams? = nil,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -194,7 +218,7 @@ module JSONAPI
     context : HTTP::Server::Context,
     meta : Meta,
     status : HTTP::Status = HTTP::Status::OK,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
@@ -214,7 +238,7 @@ module JSONAPI
     context : HTTP::Server::Context,
     data : (Resource | Enumerable(Resource))?,
     status : HTTP::Status = HTTP::Status::OK,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     meta : Meta? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -253,7 +277,7 @@ module JSONAPI
     errors : Array(ErrorObject),
     status : HTTP::Status = HTTP::Status::BAD_REQUEST,
     include_version : Bool = true,
-    links : Links? = nil,
+    links : LinksInput? = nil,
     meta : Meta? = nil,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
@@ -293,5 +317,43 @@ module JSONAPI
     response.content_type = MEDIA_TYPE
     response.content_length = buffer.bytesize
     response.write(buffer.to_slice)
+  end
+
+  private def self.to_json_any(value : JSON::Any) : JSON::Any
+    value
+  end
+
+  private def self.to_json_any(value : (Bool | String | Int64 | Float64)?) : JSON::Any
+    JSON::Any.new(value)
+  end
+
+  private def self.to_json_any(value : Int) : JSON::Any
+    JSON::Any.new(value.to_i64)
+  end
+
+  private def self.to_json_any(value : Float) : JSON::Any
+    JSON::Any.new(value.to_f64)
+  end
+
+  private def self.to_json_any(value : Array) : JSON::Any
+    items = Array(JSON::Any).new(value.size)
+    value.each { |item| items << to_json_any(item) }
+    JSON::Any.new(items)
+  end
+
+  private def self.to_json_any(value : Hash) : JSON::Any
+    hash = Hash(String, JSON::Any).new(initial_capacity: value.size)
+    value.each { |key, item| hash[key.to_s] = to_json_any(item) }
+    JSON::Any.new(hash)
+  end
+
+  private def self.to_json_any(value : NamedTuple) : JSON::Any
+    hash = Hash(String, JSON::Any).new(initial_capacity: value.size)
+    value.each { |key, item| hash[key.to_s] = to_json_any(item) }
+    JSON::Any.new(hash)
+  end
+
+  private def self.to_json_any(value) : JSON::Any
+    JSON.parse(value.to_json)
   end
 end

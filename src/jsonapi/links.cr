@@ -6,6 +6,7 @@ module JSONAPI
   alias Meta = Hash(String, JSON::Any)
   alias Link = (String | LinkObject)?
   alias Links = Hash(String, Link)
+  alias LinksInput = Hash(String, Link) | Hash(String, String) | Hash(String, String?) | Hash(String, LinkObject) | Hash(String, LinkObject?) | Hash(String, String | LinkObject)
 
   # Top-level JSON:API v1.1 implementation metadata (`version`, `ext`, `profile`, `meta`).
   struct JsonApiObject
@@ -203,7 +204,16 @@ module JSONAPI
 
   # :nodoc:
   module LinksWriter
-    def self.write(json : JSON::Builder, links : Links) : Nil
+    def self.normalize(links : LinksInput?) : Links?
+      return unless links
+      return links if links.is_a?(Links)
+
+      normalized = Links.new(initial_capacity: links.size)
+      links.each { |key, value| normalized[key] = value.as(Link) }
+      normalized
+    end
+
+    def self.write(json : JSON::Builder, links : LinksInput) : Nil
       json.object do
         links.each do |key, link|
           json.field(key) do
@@ -221,7 +231,7 @@ module JSONAPI
       end
     end
 
-    def self.write_fast(writer : FastWriter, links : Links) : Nil
+    def self.write_fast(writer : FastWriter, links : LinksInput) : Nil
       writer.write_byte('{'.ord.to_u8)
       first = true
       links.each do |key, link|
@@ -276,16 +286,46 @@ module JSONAPI
       links
     end
 
+    # Builds cursor-based JSON:API pagination links (`self`, `prev`, `next`) while preserving
+    # non-pagination query parameters from `base_url` and `query`.
+    def self.cursor(
+      base_url : String,
+      current_cursor : String? = nil,
+      next_cursor : String? = nil,
+      prev_cursor : String? = nil,
+      size : Int32? = nil,
+      query : URI::Params? = nil,
+      include_null_links : Bool = false,
+    ) : Links
+      raise ArgumentError.new("size must be >= 1") if size && size < 1
+
+      clean_base, existing_query = split_base_url(base_url)
+      preserved = encode_preserved_params(existing_query, query, skip_cursor: true)
+
+      links = Links.new(initial_capacity: 3)
+      links["self"] = cursor_url(clean_base, preserved, current_cursor, size)
+      assign_optional_cursor_link(links, "prev", clean_base, preserved, prev_cursor, size, include_null_links)
+      assign_optional_cursor_link(links, "next", clean_base, preserved, next_cursor, size, include_null_links)
+      links
+    end
+
     private def self.build_base_prefix(base_url : String, query : URI::Params?) : String
       clean_base, existing_query = split_base_url(base_url)
-      return "#{clean_base}?" if existing_query.nil? && (query.nil? || query.empty?)
-
-      encoded = URI::Params.build do |form|
-        append_preserved_params(form, existing_query, query)
-        append_preserved_params(form, query)
-      end
-
+      encoded = encode_preserved_params(existing_query, query)
       encoded.empty? ? "#{clean_base}?" : "#{clean_base}?#{encoded}&"
+    end
+
+    private def self.encode_preserved_params(
+      existing_query : URI::Params?,
+      query : URI::Params?,
+      skip_cursor : Bool = false,
+    ) : String
+      return "" if (existing_query.nil? || existing_query.empty?) && (query.nil? || query.empty?)
+
+      URI::Params.build do |form|
+        append_preserved_params(form, existing_query, query, skip_cursor)
+        append_preserved_params(form, query, nil, skip_cursor)
+      end
     end
 
     private def self.split_base_url(base_url : String) : {String, URI::Params?}
@@ -303,14 +343,48 @@ module JSONAPI
       form : URI::Params::Builder,
       params : URI::Params?,
       override : URI::Params? = nil,
+      skip_cursor : Bool = false,
     ) : Nil
       return unless params
 
       params.each do |key, value|
-        next if key == "page[number]" || key == "page[size]"
+        next if pagination_param?(key, skip_cursor)
         next if override && override.has_key?(key)
         form.add(key, value)
       end
+    end
+
+    private def self.pagination_param?(key : String, skip_cursor : Bool) : Bool
+      key == "page[number]" || key == "page[size]" || (skip_cursor && key == "page[cursor]")
+    end
+
+    private def self.assign_optional_cursor_link(
+      links : Links,
+      rel : String,
+      clean_base : String,
+      preserved : String,
+      cursor : String?,
+      size : Int32?,
+      include_null_links : Bool,
+    ) : Nil
+      if cursor
+        links[rel] = cursor_url(clean_base, preserved, cursor, size)
+      elsif include_null_links
+        links[rel] = nil
+      end
+    end
+
+    private def self.cursor_url(
+      clean_base : String,
+      preserved : String,
+      cursor : String?,
+      size : Int32?,
+    ) : String
+      parts = Array(String).new(3)
+      parts << preserved unless preserved.empty?
+      parts << "page%5Bcursor%5D=#{URI.encode_www_form(cursor)}" if cursor
+      parts << "page%5Bsize%5D=#{size}" if size
+      parts.empty? ? clean_base : "#{clean_base}?#{parts.join('&')}"
     end
 
     private def self.page_url(base_prefix : String, page_num : Int32, per_page : Int32) : String

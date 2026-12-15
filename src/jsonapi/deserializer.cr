@@ -121,9 +121,15 @@ module JSONAPI
       source = @raw_attributes || @attributes_store.to_hash.to_json
       T.from_json(source)
     rescue ex : JSON::SerializableError
+      pointer = if attr = ex.attribute
+                  escaped = attr.gsub('~', "~0").gsub('/', "~1")
+                  "/data/attributes/#{escaped}"
+                else
+                  "/data/attributes"
+                end
       raise DeserializationError.new(
         ex.message || "Invalid attributes payload",
-        pointer: "/data/attributes",
+        pointer: pointer,
         http_status: HTTP::Status::UNPROCESSABLE_ENTITY,
         code: "invalid_attributes",
         title: "Invalid Attributes",
@@ -144,16 +150,18 @@ module JSONAPI
       body : String | IO,
       expected_type : String? = nil,
       require_id : Bool = false,
+      expected_id : (String | Int)? = nil,
     ) : ResourceInput
       pull = JSON::PullParser.new(body)
       unless pull.kind.begin_object?
         raise DeserializationError.new("Top-level document must be a JSON object", pointer: "")
       end
 
+      expected_id_str = expected_id.try(&.to_s)
       fields : ParsedResourceFields? = nil
       pull.read_object do |key|
         if key == "data"
-          fields = read_primary_resource(pull, expected_type, require_id)
+          fields = read_primary_resource(pull, expected_type, require_id, expected_id_str)
         else
           pull.skip
         end
@@ -210,6 +218,7 @@ module JSONAPI
       pull : JSON::PullParser,
       expected_type : String?,
       require_id : Bool,
+      expected_id : String?,
     ) : ParsedResourceFields
       unless pull.kind.begin_object?
         raise DeserializationError.new("Top-level 'data' member must be a resource object", pointer: "/data")
@@ -242,9 +251,7 @@ module JSONAPI
         "Resource 'type' must be a non-empty string",
         pointer: "/data/type",
       )
-      if require_id && id_val.nil?
-        raise DeserializationError.new("Resource 'id' is required", pointer: "/data/id")
-      end
+      validate_primary_id(id_val, require_id, expected_id)
 
       ParsedResourceFields.new(
         type: resolved_type,
@@ -253,6 +260,26 @@ module JSONAPI
         raw_attributes: raw_attributes,
         relationships: relationships,
       )
+    end
+
+    private def self.validate_primary_id(
+      id_val : String?,
+      require_id : Bool,
+      expected_id : String?,
+    ) : Nil
+      if (require_id || expected_id) && id_val.nil?
+        raise DeserializationError.new("Resource 'id' is required", pointer: "/data/id")
+      end
+
+      if expected_id && id_val != expected_id
+        raise DeserializationError.new(
+          "Expected resource id '#{expected_id}', got '#{id_val}'",
+          pointer: "/data/id",
+          http_status: HTTP::Status::CONFLICT,
+          code: "id_mismatch",
+          title: "Resource ID Mismatch",
+        )
+      end
     end
 
     private def self.read_type_field(pull : JSON::PullParser, expected_type : String?) : String

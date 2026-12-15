@@ -7,6 +7,13 @@ private struct ArticlePayload
   getter status : String?
 end
 
+private struct TypedArticlePayload
+  include JSON::Serializable
+
+  getter title : String
+  getter count : Int32
+end
+
 describe JSONAPI::Deserializer do
   it "parses valid resource attributes and to-one / to-many relationships" do
     body = <<-JSON
@@ -73,7 +80,14 @@ describe JSONAPI::Deserializer do
         .attributes_as(ArticlePayload)
     end
     bad_attrs.http_status.should eq(HTTP::Status::UNPROCESSABLE_ENTITY)
-    bad_attrs.errors[0].source.try(&.pointer).should eq("/data/attributes")
+    bad_attrs.errors[0].source.try(&.pointer).should eq("/data/attributes/title")
+
+    bad_type = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(%({"data":{"type":"articles","attributes":{"title":"ok","count":"bad"}}}))
+        .attributes_as(TypedArticlePayload)
+    end
+    bad_type.http_status.should eq(HTTP::Status::UNPROCESSABLE_ENTITY)
+    bad_type.errors[0].source.try(&.pointer).should eq("/data/attributes/count")
   end
 
   it "parses local lid identifiers, preserves raw_attributes for streaming attributes_as, and supports IO input" do
@@ -119,5 +133,26 @@ describe JSONAPI::Deserializer do
     end
     conflict.http_status.should eq(HTTP::Status::CONFLICT)
     conflict.errors[0].source.try(&.pointer).should eq("/data/type")
+  end
+
+  it "validates expected_id on primary resource payloads" do
+    ok_str = JSONAPI.deserialize(%({"data":{"type":"articles","id":"42"}}), expected_type: "articles", expected_id: "42")
+    ok_str.id.should eq("42")
+
+    ok_int = JSONAPI.deserialize(%({"data":{"type":"articles","id":"42"}}), expected_type: "articles", expected_id: 42)
+    ok_int.id.should eq("42")
+
+    mismatch = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(%({"data":{"type":"articles","id":"99"}}), expected_type: "articles", expected_id: 42)
+    end
+    mismatch.http_status.should eq(HTTP::Status::CONFLICT)
+    mismatch.errors[0].code.should eq("id_mismatch")
+    mismatch.errors[0].source.try(&.pointer).should eq("/data/id")
+
+    missing = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(%({"data":{"type":"articles"}}), expected_type: "articles", expected_id: "42")
+    end
+    missing.http_status.should eq(HTTP::Status::BAD_REQUEST)
+    missing.errors[0].source.try(&.pointer).should eq("/data/id")
   end
 end

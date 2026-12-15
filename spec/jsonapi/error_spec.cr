@@ -25,5 +25,23 @@ describe JSONAPI::ErrorDocument do
     serialized["source"]["pointer"].as_s.should eq("/data/attributes/title")
     serialized["links"]["about"]["href"].as_s.should eq("https://api.example.com/docs/errors#validation")
     serialized["meta"]["field"].as_s.should eq("title")
+
+    plain_err = JSONAPI::ErrorObject.new(
+      status: 400,
+      title: "Bad Request",
+      links: {"about" => "https://api.example.com/errors/400"},
+      meta: JSONAPI.meta(request_id: "req-1"),
+    )
+    plain_doc = JSON.parse(
+      JSONAPI::ErrorDocument.new(
+        [plain_err],
+        links: {"self" => "/api/articles"},
+        meta: JSONAPI.meta(count: 1),
+      ).to_json
+    )
+    plain_doc["links"]["self"].as_s.should eq("/api/articles")
+    plain_doc["meta"]["count"].as_i.should eq(1)
+    plain_doc["errors"][0]["links"]["about"].as_s.should eq("https://api.example.com/errors/400")
+    plain_doc["errors"][0]["meta"]["request_id"].as_s.should eq("req-1")
   end
 end
