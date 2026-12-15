@@ -277,16 +277,40 @@ module JSONAPI
     end
 
     private def self.build_base_prefix(base_url : String, query : URI::Params?) : String
-      return "#{base_url}?" if query.nil? || query.empty?
+      clean_base, existing_query = split_base_url(base_url)
+      return "#{clean_base}?" if existing_query.nil? && (query.nil? || query.empty?)
 
       encoded = URI::Params.build do |form|
-        query.each do |key, value|
-          next if key == "page[number]" || key == "page[size]"
-          form.add(key, value)
-        end
+        append_preserved_params(form, existing_query, query)
+        append_preserved_params(form, query)
       end
 
-      encoded.empty? ? "#{base_url}?" : "#{base_url}?#{encoded}&"
+      encoded.empty? ? "#{clean_base}?" : "#{clean_base}?#{encoded}&"
+    end
+
+    private def self.split_base_url(base_url : String) : {String, URI::Params?}
+      idx = base_url.index('?')
+      return {base_url, nil} unless idx
+
+      clean_base = base_url[0...idx]
+      raw_query = base_url[(idx + 1)..]
+      return {clean_base, nil} if raw_query.empty?
+
+      {clean_base, URI::Params.parse(raw_query)}
+    end
+
+    private def self.append_preserved_params(
+      form : URI::Params::Builder,
+      params : URI::Params?,
+      override : URI::Params? = nil,
+    ) : Nil
+      return unless params
+
+      params.each do |key, value|
+        next if key == "page[number]" || key == "page[size]"
+        next if override && override.has_key?(key)
+        form.add(key, value)
+      end
     end
 
     private def self.page_url(base_prefix : String, page_num : Int32, per_page : Int32) : String

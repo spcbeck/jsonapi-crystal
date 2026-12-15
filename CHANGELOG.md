@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-15
+
+### Fixed
+
+- `IncludeCollector` now keys `lid`-only resources by `lid` instead of colliding on `{type, ""}` and continues traversing deeper nested include subtrees when an already-seen resource is reached again along a deeper path.
+- `MediaTypeHandler` now enforces JSON:API §6.2 rules by rejecting `q` parameters on `Content-Type`, requiring `application/vnd.api+json` on `DELETE` requests with bodies, rejecting `Accept` headers where `application/vnd.api+json` is unusable (invalid parameters or `q=0`) even when a wildcard is present, and emitting `Content-Length` on `415`/`406` error responses.
+- `PaginationLinks.build` now preserves and merges existing query parameters on `base_url` instead of appending a second `?`.
+
+### Documentation
+
+- Documented public getters, hid internal writer helpers from generated docs, fixed README usage numbering and code examples, and backfilled `0.3.0`–`0.3.2` changelog entries.
+
+## [0.3.2] - 2026-12-10
+
+### Changed
+
+- Added byte-scanning `JSONAPI::FastWriter` and optimized `IncludeTree` / response buffer capacity sizing.
+
+## [0.3.1] - 2026-12-10
+
+### Changed
+
+- Buffered `JSONAPI.render*` responses with explicit `Content-Length` headers and reduced allocations in `QueryParams` and `PaginationLinks`.
+
+## [0.3.0] - 2026-12-10
+
+### Added
+
+- JSON:API v1.1 `JSONAPI::Relationship` (`to_one`, `to_many`, `links_only`, `meta_only`), `jsonapi_relationship_links` / `jsonapi_relationship_meta` hooks, `JsonApiObject` (`ext`, `profile`, `meta`), and `LinkObject`.
+- Meta-only (`serialize_meta` / `render_meta`) and relationship linkage (`serialize_linkage` / `render_linkage` / `deserialize_linkage`) APIs.
+- Local identifier (`lid`) support across `Resource`, `ResourceRef` (`JSONAPI.local_ref`), and `Deserializer`.
+- Single-pass `JSON::PullParser` `Deserializer` with lazy `attributes` and `attributes_as(T)`, plus `QueryParams` `strict_params` / `allowed_params` validation.
+- Community files (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and PR templates).
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

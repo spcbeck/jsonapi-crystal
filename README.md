@@ -16,7 +16,7 @@ Add `jsonapi` to your `shard.yml`:
 dependencies:
   jsonapi:
     github: spcbeck/jsonapi-crystal
-    version: ~> 0.3.2
+    version: ~> 0.3.3
 ```
 
 Run `shards install`, then define a resource and render a response:
@@ -57,7 +57,7 @@ end
 
 ## Features
 
-- **Declarative `JSONAPI::Resource` DSL:** `jsonapi_type`, `jsonapi_id`, `jsonapi_lid`, `jsonapi_attributes`, custom `jsonapi_attribute` keys/blocks, `jsonapi_has_one`, `jsonapi_has_many`, `JSONAPI::Relationship` (`links`/`meta`/links-only), and per-relationship hooks. Works on both `struct` and `class` resources.
+- **Declarative `JSONAPI::Resource` DSL:** `jsonapi_type`, `jsonapi_id`, `jsonapi_attributes`, custom `jsonapi_attribute` keys/blocks, `jsonapi_has_one`, `jsonapi_has_many`, `JSONAPI::Relationship` (`links`/`meta`/links-only), and override hooks (`jsonapi_lid`, `jsonapi_links`, `jsonapi_meta`, `jsonapi_relationship_links`, `jsonapi_relationship_meta`). Works on both `struct` and `class` resources.
 - **High-throughput byte-scanning serializer (`FastWriter`):** Emits JSON:API v1.1 documents (`jsonapi` object with `version`, `ext`, `profile`, `meta`), compound `included` documents deduplicated by `{type, id}`, cycle-safe nested `include` trees, O(1) sparse fieldsets (`fields[...]`), pagination `links` (with optional `null` boundary links), meta-only responses (`serialize_meta`/`render_meta`), and relationship-only linkage endpoints (`serialize_linkage`/`render_linkage`).
 - **Typed `QueryParams` parser & allowlist validator:** Parses `include`, `fields[...]`, `sort`, `filter[...]`, and `page[...]` directly from `HTTP::Request`, with optional `strict_params: true` rejection for unknown §9.5 reserved query parameters.
 - **Streaming `Deserializer`:** Single-pass `JSON::PullParser` parsing incoming JSON:API `POST`/`PATCH` bodies and `/relationships/*` linkage (`deserialize_linkage`), including v1.1 `lid` local identifiers and zero-double-parse `attributes_as(T)`.
@@ -94,7 +94,7 @@ rescue ex : JSONAPI::Error
 end
 ```
 
-### 3. Deserializing Requests
+### 2. Deserializing Requests
 
 ```crystal
 private struct ArticleAttrs
@@ -108,19 +108,19 @@ attrs = input.attributes_as(ArticleAttrs)
 author_id = input.relationship_id("author")
 ```
 
-### 4. No-ORM Relationship Linkage (`JSONAPI::ResourceRef`)
+### 3. No-ORM Relationship Linkage (`JSONAPI::ResourceRef`)
 
 Emit `relationships` linkage (`{"type": "people", "id": "9"}`) from foreign-key columns without joining or loading the full target row unless `?include=` requests it:
 
 ```crystal
 author = query.include?("author") ? load_author(row.author_id) : JSONAPI.ref("people", row.author_id)
-article = ArticleResource.new(row, author: author)
+article = ArticleResource.new(row.id, row.title, row.status, author: author)
 JSONAPI.render(context, article, query: query)
 ```
 
 `JSONAPI::ResourceRef` satisfies `JSONAPI::Resource`, emits `{type, id}` or `{type, lid}` via `JSONAPI.local_ref` (plus optional `meta`) in `relationships`, and is skipped by `included` deduplication so full resources are never shadowed.
 
-### 5. Relationship Links, Meta-Only & Linkage Endpoints (`v0.3.0`)
+### 4. Relationship Links, Meta-Only & Linkage Endpoints (`v0.3.0`)
 
 Return `JSONAPI::Relationship` from relationship methods or override `jsonapi_relationship_links` / `jsonapi_relationship_meta` to emit `links` and `meta` alongside (or instead of) `data`:
 
@@ -129,7 +129,7 @@ jsonapi_has_one :author do
   JSONAPI::Relationship.to_one(@author, links: {
     "self"    => "/api/articles/#{@id}/relationships/author",
     "related" => "/api/articles/#{@id}/author",
-  })
+  } of String => JSONAPI::Link)
 end
 
 # Meta-only response (no "data" key)
@@ -140,7 +140,7 @@ tags_input = JSONAPI.deserialize_linkage(context.request.body.not_nil!, expected
 JSONAPI.render_linkage(context, current_tag_refs)
 ```
 
-### 6. Full-Stack `HTTP::Server` (Vite + StaticAssets + JSON:API)
+### 5. Full-Stack `HTTP::Server` (Vite + StaticAssets + JSON:API)
 
 ```crystal
 require "http/server"

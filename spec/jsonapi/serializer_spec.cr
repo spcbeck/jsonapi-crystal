@@ -35,6 +35,95 @@ private struct FastEdgeCaseResource
   end
 end
 
+private struct LocalItemResource
+  include JSONAPI::Resource
+
+  jsonapi_type "tags"
+  jsonapi_attributes :name
+
+  getter id : String
+  getter lid : String
+  getter name : String
+
+  def initialize(@lid : String, @name : String, @id : String = "")
+  end
+
+  def jsonapi_lid : String?
+    @lid
+  end
+end
+
+private struct LocalPostResource
+  include JSONAPI::Resource
+
+  jsonapi_type "posts"
+  jsonapi_attributes :title
+  jsonapi_has_many :tags
+
+  getter id : String
+  getter title : String
+  getter tags : Array(LocalItemResource)
+
+  def initialize(@id : String, @title : String, @tags : Array(LocalItemResource))
+  end
+end
+
+private struct DiamondOrgResource
+  include JSONAPI::Resource
+
+  jsonapi_type "orgs"
+  jsonapi_attributes :name
+
+  getter id : String
+  getter name : String
+
+  def initialize(@id : String, @name : String)
+  end
+end
+
+private struct DiamondMemberResource
+  include JSONAPI::Resource
+
+  jsonapi_type "members"
+  jsonapi_attributes :name
+  jsonapi_has_one :org
+
+  getter id : String
+  getter name : String
+  getter org : DiamondOrgResource
+
+  def initialize(@id : String, @name : String, @org : DiamondOrgResource)
+  end
+end
+
+private struct DiamondProjectResource
+  include JSONAPI::Resource
+
+  jsonapi_type "projects"
+  jsonapi_attributes :title
+  jsonapi_has_one :lead
+  jsonapi_has_one :reviewer
+
+  getter id : String
+  getter title : String
+  getter lead : DiamondMemberResource
+  getter reviewer : DiamondMemberResource
+
+  def initialize(@id : String, @title : String, @lead : DiamondMemberResource, @reviewer : DiamondMemberResource)
+  end
+end
+
+private def capture_rendered_response(& : HTTP::Server::Context ->) : HTTP::Client::Response
+  io = IO::Memory.new
+  request = HTTP::Request.new("GET", "/api/test")
+  response = HTTP::Server::Response.new(io)
+  context = HTTP::Server::Context.new(request, response)
+  yield context
+  response.close
+  io.rewind
+  HTTP::Client::Response.from_io(io)
+end
+
 describe JSONAPI::Serializer do
   it "serializes a single resource with jsonapi 1.1 version, attributes, relationships, and links" do
     author = AuthorResource.new(9, "Dan", "Gebhardt", "@dgeb")
@@ -253,5 +342,76 @@ describe JSONAPI::Serializer do
     attrs["tags"].as_a.map(&.as_s).should eq(["a\"b", "c\\d"])
     attrs["extra"]["alpha"].as_i.should eq(1)
     attrs["created_at"].as_s.should eq("2026-12-11T03:30:00Z")
+  end
+
+  it "deduplicates lid-only included resources by lid and traverses diamond include graphs" do
+    t1 = LocalItemResource.new("tmp-1", "crystal")
+    t2 = LocalItemResource.new("tmp-2", "jsonapi")
+    post = LocalPostResource.new("p-1", "Local IDs", [t1, t2])
+
+    lid_doc = JSON.parse(JSONAPI.serialize(post, includes: ["tags"]))
+    included_lids = lid_doc["included"].as_a.map(&.["lid"].as_s)
+    included_lids.should eq(["tmp-1", "tmp-2"])
+
+    shared = DiamondMemberResource.new("m-1", "Ada", DiamondOrgResource.new("o-1", "Acme"))
+    project = DiamondProjectResource.new("proj-1", "Core", lead: shared, reviewer: shared)
+    diamond_doc = JSON.parse(JSONAPI.serialize(project, includes: ["lead", "reviewer.org"]))
+    keys = diamond_doc["included"].as_a.map { |item| {item["type"].as_s, item["id"].as_s} }
+    keys.should eq([{"members", "m-1"}, {"orgs", "o-1"}])
+  end
+
+  it "preserves and merges base_url query parameters in PaginationLinks.build" do
+    links = JSONAPI::PaginationLinks.build(
+      "https://api.example.com/articles?filter[status]=draft&page[number]=99&sort=-created_at",
+      page: 2,
+      per_page: 10,
+      total_count: 25,
+      query: URI::Params{"filter[status]" => "published"},
+    )
+    self_url = links["self"].as(String)
+    self_url.count('?').should eq(1)
+    self_url.should contain("sort=-created_at")
+    self_url.should contain("filter%5Bstatus%5D=published")
+    self_url.should_not contain("draft")
+    self_url.should contain("page%5Bnumber%5D=2")
+    self_url.should contain("page%5Bsize%5D=10")
+
+    trailing_q = JSONAPI::PaginationLinks.build(
+      "https://api.example.com/articles?",
+      page: 1,
+      per_page: 10,
+      total_count: 5,
+    )
+    trailing_q["self"].should eq("https://api.example.com/articles?page%5Bnumber%5D=1&page%5Bsize%5D=10")
+  end
+
+  it "writes Content-Type, Content-Length, and status across render, render_meta, render_linkage, and render_errors" do
+    res = capture_rendered_response do |ctx|
+      JSONAPI.render(ctx, ArticleResource.new(1, "Rendered"), status: HTTP::Status::CREATED)
+    end
+    res.status.should eq(HTTP::Status::CREATED)
+    res.headers["Content-Type"].should eq(JSONAPI::MEDIA_TYPE)
+    res.headers["Content-Length"].should eq(res.body.bytesize.to_s)
+    JSON.parse(res.body)["data"]["attributes"]["title"].as_s.should eq("Rendered")
+
+    meta_res = capture_rendered_response do |ctx|
+      JSONAPI.render_meta(ctx, {"ok" => JSON::Any.new(true)})
+    end
+    meta_res.headers["Content-Length"].should eq(meta_res.body.bytesize.to_s)
+    JSON.parse(meta_res.body)["meta"]["ok"].as_bool.should be_true
+
+    linkage_res = capture_rendered_response do |ctx|
+      JSONAPI.render_linkage(ctx, [JSONAPI.ref("tags", 7)])
+    end
+    linkage_res.headers["Content-Length"].should eq(linkage_res.body.bytesize.to_s)
+    JSON.parse(linkage_res.body)["data"][0]["id"].as_s.should eq("7")
+
+    err_res = capture_rendered_response do |ctx|
+      err = JSONAPI::ErrorObject.new(status: HTTP::Status::UNPROCESSABLE_ENTITY, title: "Invalid")
+      JSONAPI.render_errors(ctx, [err], status: HTTP::Status::UNPROCESSABLE_ENTITY)
+    end
+    err_res.status.should eq(HTTP::Status::UNPROCESSABLE_ENTITY)
+    err_res.headers["Content-Length"].should eq(err_res.body.bytesize.to_s)
+    JSON.parse(err_res.body)["errors"][0]["title"].as_s.should eq("Invalid")
   end
 end

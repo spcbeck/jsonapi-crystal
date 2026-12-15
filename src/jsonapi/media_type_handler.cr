@@ -9,7 +9,7 @@ module JSONAPI
     include HTTP::Handler
 
     ALLOWED_PARAMETERS = Set{"ext", "profile"}
-    BODY_METHODS       = Set{"POST", "PATCH", "PUT"}
+    BODY_METHODS       = Set{"POST", "PATCH", "PUT", "DELETE"}
 
     # Path prefix guarded by JSON:API content negotiation (defaults to `"/api"`).
     getter prefix : String
@@ -74,7 +74,7 @@ module JSONAPI
       media_type = segments[0].strip.downcase
       return false unless media_type == MEDIA_TYPE
 
-      allowed_parameters_only?(segments)
+      allowed_parameters_only?(segments, allow_q: false)
     end
 
     private def acceptable?(header : String) : Bool
@@ -91,26 +91,28 @@ module JSONAPI
         next if range.empty?
 
         qvalue = extract_qvalue(segments)
-        next if qvalue <= 0.0
-
         if range == MEDIA_TYPE
           saw_jsonapi = true
-          valid_jsonapi = true if allowed_parameters_only?(segments)
-        elsif range == "*/*" || range == "application/*"
+          valid_jsonapi = true if qvalue > 0.0 && allowed_parameters_only?(segments, allow_q: true)
+        elsif qvalue > 0.0 && wildcard_range?(range)
           valid_wildcard = true
         end
       end
 
-      return valid_jsonapi || valid_wildcard if saw_jsonapi
+      return valid_jsonapi if saw_jsonapi
       valid_wildcard
     end
 
-    private def allowed_parameters_only?(segments : Array(String)) : Bool
+    private def wildcard_range?(range : String) : Bool
+      range == "*/*" || range == "application/*"
+    end
+
+    private def allowed_parameters_only?(segments : Array(String), allow_q : Bool = false) : Bool
       segments.each_with_index do |param, idx|
         next if idx == 0
         key = param.split('=', 2)[0].strip.downcase
         next if key.empty?
-        next if key == "q" || ALLOWED_PARAMETERS.includes?(key)
+        next if (allow_q && key == "q") || ALLOWED_PARAMETERS.includes?(key)
         return false
       end
       true
@@ -133,9 +135,13 @@ module JSONAPI
       status : HTTP::Status,
       doc : ErrorDocument,
     ) : Nil
-      context.response.status = status
-      context.response.content_type = MEDIA_TYPE
-      doc.to_json(context.response)
+      buffer = IO::Memory.new(256)
+      doc.to_json(buffer)
+      response = context.response
+      response.status = status
+      response.content_type = MEDIA_TYPE
+      response.content_length = buffer.bytesize
+      response.write(buffer.to_slice)
     end
   end
 end

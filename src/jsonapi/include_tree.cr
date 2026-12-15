@@ -45,32 +45,63 @@ module JSONAPI
 
   # :nodoc:
   class IncludeCollector
+    private alias IdentityKey = {String, String, Bool}
+    private alias TraversalKey = {String, String, Bool, UInt64}
     private record PendingInclude, resource : Resource, tree : IncludeTree
 
     def initialize
-      @seen = Set({String, String}).new(initial_capacity: 32)
+      @seen = Set(IdentityKey).new(initial_capacity: 32)
       @queue = Array(PendingInclude).new(16)
       @cursor = 0
+      @traversed = nil.as(Set(TraversalKey)?)
     end
 
     # Marks a primary document resource as already present in `data` so it is not duplicated in `included`.
     def mark_primary(resource : Resource) : Nil
-      mark_primary(resource.jsonapi_type, resource.jsonapi_id, resource.jsonapi_includable?)
+      mark_primary(
+        resource.jsonapi_type,
+        resource.jsonapi_id,
+        resource.jsonapi_includable?,
+        resource.jsonapi_lid,
+      )
     end
 
     # :ditto:
-    def mark_primary(type : String, id : String, includable : Bool = true) : Nil
+    def mark_primary(
+      type : String,
+      id : String,
+      includable : Bool = true,
+      lid : String? = nil,
+    ) : Nil
       return unless includable
-      @seen.add?({type, id})
+      @seen.add?(identity_key(type, id, lid))
     end
 
     # Queues `resource` for serialization inside `included` if not already emitted/seen.
     def enqueue(resource : Resource, subtree : IncludeTree) : Nil
       return unless resource.jsonapi_includable?
-      key = {resource.jsonapi_type, resource.jsonapi_id}
-      return unless @seen.add?(key)
+      key = identity_key(resource.jsonapi_type, resource.jsonapi_id, resource.jsonapi_lid)
+      if @seen.add?(key)
+        record_traversal(key, subtree) unless subtree.empty?
+        @queue << PendingInclude.new(resource, subtree)
+      elsif !subtree.empty? && record_traversal(key, subtree)
+        resource.enqueue_jsonapi_includes(subtree, self)
+      end
+    end
 
-      @queue << PendingInclude.new(resource, subtree)
+    private def identity_key(type : String, id : String, lid : String?) : IdentityKey
+      if !id.empty?
+        {type, id, false}
+      elsif lid && !lid.empty?
+        {type, lid, true}
+      else
+        {type, "", false}
+      end
+    end
+
+    private def record_traversal(key : IdentityKey, subtree : IncludeTree) : Bool
+      traversed = (@traversed ||= Set(TraversalKey).new)
+      traversed.add?({key[0], key[1], key[2], subtree.object_id})
     end
 
     def enqueue_target(value : Nil, subtree : IncludeTree) : Nil

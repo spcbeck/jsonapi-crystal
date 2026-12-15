@@ -105,6 +105,13 @@ module JSONAPI
       end
     end
 
+    # Traversal hook for nested includes on custom `Resource` implementations without `macro finished`.
+    def enqueue_jsonapi_includes(
+      include_tree : IncludeTree,
+      collector : IncludeCollector?,
+    ) : Nil
+    end
+
     macro included
       JSONAPI_ATTRS = [] of {String, String}
       JSONAPI_RELS  = [] of {String, String, Symbol}
