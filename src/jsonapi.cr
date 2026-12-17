@@ -1,3 +1,4 @@
+require "digest/sha256"
 require "./jsonapi/version"
 require "./jsonapi/fast_writer"
 require "./jsonapi/links"
@@ -13,20 +14,22 @@ require "./jsonapi/media_type_handler"
 module JSONAPI
   # Builds a `JSONAPI::Meta` hash from keyword arguments, wrapping values in `JSON::Any`.
   def self.meta(**values) : Meta
-    result = Meta.new(initial_capacity: values.size)
-    values.each do |key, value|
-      result[key.to_s] = to_json_any(value)
-    end
-    result
+    MetaNormalizer.from_named_tuple(values)
   end
 
-  # Builds a `JSONAPI::Meta` hash from a string-keyed `Hash`, wrapping values in `JSON::Any`.
-  def self.meta(values : Hash(String, _)) : Meta
-    result = Meta.new(initial_capacity: values.size)
-    values.each do |key, value|
-      result[key] = to_json_any(value)
-    end
-    result
+  # Builds a `JSONAPI::Meta` hash from a `Hash`, wrapping values in `JSON::Any`.
+  def self.meta(values : Hash) : Meta
+    MetaNormalizer.from_hash(values)
+  end
+
+  # Builds a `JSONAPI::Meta` hash from a `NamedTuple`, wrapping values in `JSON::Any`.
+  def self.meta(values : NamedTuple) : Meta
+    MetaNormalizer.from_named_tuple(values)
+  end
+
+  # Builds a `JSONAPI::Meta` hash from a `JSON::Serializable` or `MetaValue` object.
+  def self.meta(value : JSON::Serializable | MetaValue) : Meta
+    MetaNormalizer.from_serializable(value)
   end
 
   # Creates a lightweight `ResourceRef` for relationship linkage without loading the full target resource.
@@ -51,7 +54,7 @@ module JSONAPI
     fields : Hash(String, Array(String))? = nil,
     query : QueryParams? = nil,
     links : LinksInput? = nil,
-    meta : Meta? = nil,
+    meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : String
@@ -75,7 +78,7 @@ module JSONAPI
     fields : Hash(String, Array(String))? = nil,
     query : QueryParams? = nil,
     links : LinksInput? = nil,
-    meta : Meta? = nil,
+    meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
@@ -94,7 +97,7 @@ module JSONAPI
 
   # Serializes a meta-only JSON:API v1.1 document (`meta`, without a `data` member).
   def self.serialize_meta(
-    meta : Meta,
+    meta : Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue,
     links : LinksInput? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -105,7 +108,7 @@ module JSONAPI
   # Streams a meta-only JSON:API v1.1 document directly to `io`.
   def self.serialize_meta(
     io : IO,
-    meta : Meta,
+    meta : Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue,
     links : LinksInput? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
@@ -117,7 +120,7 @@ module JSONAPI
   def self.serialize_linkage(
     data : (Resource | Enumerable(Resource))?,
     links : LinksInput? = nil,
-    meta : Meta? = nil,
+    meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : String
@@ -135,7 +138,7 @@ module JSONAPI
     io : IO,
     data : (Resource | Enumerable(Resource))?,
     links : LinksInput? = nil,
-    meta : Meta? = nil,
+    meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
@@ -155,12 +158,31 @@ module JSONAPI
     expected_type : String? = nil,
     require_id : Bool = false,
     expected_id : (String | Int)? = nil,
+    require_attributes : Bool = false,
   ) : ResourceInput
     Deserializer.parse(
       body,
       expected_type: expected_type,
       require_id: require_id,
       expected_id: expected_id,
+      require_attributes: require_attributes,
+    )
+  end
+
+  # Parses and validates an incoming JSON:API request body from an `HTTP::Request`.
+  def self.deserialize(
+    request : HTTP::Request,
+    expected_type : String? = nil,
+    require_id : Bool = false,
+    expected_id : (String | Int)? = nil,
+    require_attributes : Bool = false,
+  ) : ResourceInput
+    Deserializer.parse(
+      request,
+      expected_type: expected_type,
+      require_id: require_id,
+      expected_id: expected_id,
+      require_attributes: require_attributes,
     )
   end
 
@@ -170,6 +192,14 @@ module JSONAPI
     expected_type : String? = nil,
   ) : RelationshipInput
     Deserializer.parse_linkage(body, expected_type: expected_type)
+  end
+
+  # Parses and validates a top-level relationship linkage payload (`/relationships/*`) from an `HTTP::Request`.
+  def self.deserialize_linkage(
+    request : HTTP::Request,
+    expected_type : String? = nil,
+  ) : RelationshipInput
+    Deserializer.parse_linkage(request, expected_type: expected_type)
   end
 
   # Parses JSON:API query parameters from an `HTTP::Request`, `URI::Params`, or query string.
@@ -183,7 +213,7 @@ module JSONAPI
   end
 
   # Writes a JSON:API response document with `application/vnd.api+json` and explicit
-  # `Content-Length` to `context.response`.
+  # `Content-Length` to `context.response`, with optional SHA-256 `ETag` / `304 Not Modified`.
   def self.render(
     context : HTTP::Server::Context,
     data : (Resource | Enumerable(Resource))?,
@@ -192,13 +222,14 @@ module JSONAPI
     fields : Hash(String, Array(String))? = nil,
     query : QueryParams? = nil,
     links : LinksInput? = nil,
-    meta : Meta? = nil,
+    meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
+    etag : Bool = false,
   ) : Nil
     has_includes = !(includes.nil? || includes.empty?) || !(query.nil? || query.includes.empty?)
     cap = estimate_response_capacity(data, has_includes)
-    write_jsonapi_response(context, status, cap) do |buffer|
+    write_jsonapi_response(context, status, cap, etag: etag) do |buffer|
       Serializer.serialize(
         buffer,
         data,
@@ -216,13 +247,14 @@ module JSONAPI
   # Writes a meta-only JSON:API response document directly to `context.response`.
   def self.render_meta(
     context : HTTP::Server::Context,
-    meta : Meta,
+    meta : Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue,
     status : HTTP::Status = HTTP::Status::OK,
     links : LinksInput? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
+    etag : Bool = false,
   ) : Nil
-    write_jsonapi_response(context, status) do |buffer|
+    write_jsonapi_response(context, status, etag: etag) do |buffer|
       Serializer.serialize_meta(
         buffer,
         meta,
@@ -239,11 +271,12 @@ module JSONAPI
     data : (Resource | Enumerable(Resource))?,
     status : HTTP::Status = HTTP::Status::OK,
     links : LinksInput? = nil,
-    meta : Meta? = nil,
+    meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     include_version : Bool = true,
     jsonapi : JsonApiObject? = nil,
+    etag : Bool = false,
   ) : Nil
-    write_jsonapi_response(context, status) do |buffer|
+    write_jsonapi_response(context, status, etag: etag) do |buffer|
       Serializer.serialize_linkage(
         buffer,
         data,
@@ -278,7 +311,7 @@ module JSONAPI
     status : HTTP::Status = HTTP::Status::BAD_REQUEST,
     include_version : Bool = true,
     links : LinksInput? = nil,
-    meta : Meta? = nil,
+    meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     jsonapi : JsonApiObject? = nil,
   ) : Nil
     write_jsonapi_response(context, status) do |buffer|
@@ -308,52 +341,46 @@ module JSONAPI
     context : HTTP::Server::Context,
     status : HTTP::Status,
     initial_capacity : Int32 = 512,
+    etag : Bool = false,
     & : IO::Memory -> Nil
   ) : Nil
     buffer = IO::Memory.new(initial_capacity)
     yield buffer
+    slice = buffer.to_slice
     response = context.response
+
+    if etag
+      tag = compute_etag(slice)
+      response.headers["ETag"] = tag
+      method = context.request.method
+      if status.success? && (method == "GET" || method == "HEAD") && etag_matches?(context.request.headers["If-None-Match"]?, tag)
+        response.status = HTTP::Status::NOT_MODIFIED
+        response.headers.delete("Content-Length")
+        return
+      end
+    end
+
     response.status = status
     response.content_type = MEDIA_TYPE
-    response.content_length = buffer.bytesize
-    response.write(buffer.to_slice)
+    response.content_length = slice.bytesize
+    response.write(slice)
   end
 
-  private def self.to_json_any(value : JSON::Any) : JSON::Any
-    value
+  private def self.compute_etag(slice : Bytes) : String
+    %("#{Digest::SHA256.hexdigest(slice)}")
   end
 
-  private def self.to_json_any(value : (Bool | String | Int64 | Float64)?) : JSON::Any
-    JSON::Any.new(value)
-  end
+  private def self.etag_matches?(if_none_match : String?, etag : String) : Bool
+    return false unless if_none_match
 
-  private def self.to_json_any(value : Int) : JSON::Any
-    JSON::Any.new(value.to_i64)
-  end
+    if_none_match.split(',') do |part|
+      candidate = part.strip
+      next if candidate.empty?
+      return true if candidate == "*"
 
-  private def self.to_json_any(value : Float) : JSON::Any
-    JSON::Any.new(value.to_f64)
-  end
-
-  private def self.to_json_any(value : Array) : JSON::Any
-    items = Array(JSON::Any).new(value.size)
-    value.each { |item| items << to_json_any(item) }
-    JSON::Any.new(items)
-  end
-
-  private def self.to_json_any(value : Hash) : JSON::Any
-    hash = Hash(String, JSON::Any).new(initial_capacity: value.size)
-    value.each { |key, item| hash[key.to_s] = to_json_any(item) }
-    JSON::Any.new(hash)
-  end
-
-  private def self.to_json_any(value : NamedTuple) : JSON::Any
-    hash = Hash(String, JSON::Any).new(initial_capacity: value.size)
-    value.each { |key, item| hash[key.to_s] = to_json_any(item) }
-    JSON::Any.new(hash)
-  end
-
-  private def self.to_json_any(value) : JSON::Any
-    JSON.parse(value.to_json)
+      normalized = candidate.starts_with?("W/") ? candidate[2..].lstrip : candidate
+      return true if normalized == etag
+    end
+    false
   end
 end

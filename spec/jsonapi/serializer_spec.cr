@@ -162,9 +162,84 @@ private struct MacroLidBlockResource
   end
 end
 
-private def capture_rendered_response(& : HTTP::Server::Context ->) : HTTP::Client::Response
+private module BoolFlagMixin
+  getter? mixin_flag : Bool = true
+end
+
+private class BaseBoolResource
+  include JSONAPI::Resource
+  include BoolFlagMixin
+
+  jsonapi_type "flags"
+  jsonapi_attributes :title, :is_active, :mixin_flag, :override_me
+  jsonapi_attribute :explicit_enabled, method: :is_enabled?
+  jsonapi_attribute :archived, key: "is-archived", method: :archived?
+
+  getter id : Int32
+  getter title : String
+  getter? is_active : Bool
+  getter? is_enabled : Bool
+  getter? archived : Bool
+  getter override_me : String
+
+  def initialize(
+    @id : Int32,
+    @title : String,
+    @is_active : Bool,
+    @is_enabled : Bool,
+    @archived : Bool,
+    @override_me : String = "exact",
+  )
+  end
+
+  def override_me? : Bool
+    false
+  end
+end
+
+private struct EmptyMetaResource
+  include JSONAPI::Resource
+
+  jsonapi_type "empties"
+  getter id : Int32
+
+  def initialize(@id : Int32)
+  end
+end
+
+private struct StructuredPageMeta
+  include JSON::Serializable
+
+  getter total : Int32
+  getter page : Int32
+  getter? empty : Bool
+
+  def initialize(@total : Int32, @page : Int32, @empty : Bool = true)
+  end
+end
+
+private struct CustomMetaValue
+  include JSONAPI::MetaValue
+
+  getter source : String
+
+  def initialize(@source : String)
+  end
+
+  def to_json(json : JSON::Builder) : Nil
+    json.object do
+      json.field("source", @source)
+    end
+  end
+end
+
+private def capture_rendered_response(
+  method : String = "GET",
+  headers : HTTP::Headers = HTTP::Headers.new,
+  & : HTTP::Server::Context ->
+) : HTTP::Client::Response
   io = IO::Memory.new
-  request = HTTP::Request.new("GET", "/api/test")
+  request = HTTP::Request.new(method, "/api/test", headers)
   response = HTTP::Server::Response.new(io)
   context = HTTP::Server::Context.new(request, response)
   yield context
@@ -516,5 +591,210 @@ describe JSONAPI::Serializer do
     bare_cursor["self"].should eq("https://api.example.com/items")
     bare_cursor["next"].should eq("https://api.example.com/items?page%5Bcursor%5D=c2")
     bare_cursor.has_key?("prev").should be_false
+  end
+
+  it "exposes class-level resource metadata constants and field name lists" do
+    ArticleResource::JSONAPI_TYPE.should eq("articles")
+    ArticleResource.jsonapi_type.should eq("articles")
+    ArticleResource.jsonapi_attribute_names.should eq(["title", "status"])
+    ArticleResource.jsonapi_relationship_names.should eq(["author", "comments"])
+    ArticleResource.jsonapi_field_names.should eq(["title", "status", "author", "comments"])
+
+    AuthorResource::JSONAPI_TYPE.should eq("people")
+    AuthorResource.jsonapi_attribute_names.should eq(["first_name", "twitter", "full-name"])
+    AuthorResource.jsonapi_relationship_names.should be_empty
+    AuthorResource.jsonapi_field_names.should eq(["first_name", "twitter", "full-name"])
+
+    EmptyMetaResource::JSONAPI_TYPE.should eq("empties")
+    EmptyMetaResource.jsonapi_type.should eq("empties")
+    EmptyMetaResource.jsonapi_attribute_names.should be_empty
+    EmptyMetaResource.jsonapi_relationship_names.should be_empty
+    EmptyMetaResource.jsonapi_field_names.should be_empty
+  end
+
+  it "resolves getter? boolean attributes and explicit method: options in both FastWriter and JSON::Builder" do
+    res = BaseBoolResource.new(1, "Widget", is_active: true, is_enabled: false, archived: true)
+
+    fast_doc = JSON.parse(JSONAPI.serialize(res))
+    fast_attrs = fast_doc["data"]["attributes"]
+    fast_attrs["title"].as_s.should eq("Widget")
+    fast_attrs["is_active"].as_bool.should be_true
+    fast_attrs["mixin_flag"].as_bool.should be_true
+    fast_attrs["override_me"].as_s.should eq("exact")
+    fast_attrs["explicit_enabled"].as_bool.should be_false
+    fast_attrs["is-archived"].as_bool.should be_true
+
+    builder_json = JSON.build do |json|
+      res.write_jsonapi_resource(json, nil, JSONAPI::IncludeTree::EMPTY, nil)
+    end
+    builder_attrs = JSON.parse(builder_json)["attributes"]
+    builder_attrs["is_active"].as_bool.should be_true
+    builder_attrs["mixin_flag"].as_bool.should be_true
+    builder_attrs["override_me"].as_s.should eq("exact")
+    builder_attrs["explicit_enabled"].as_bool.should be_false
+    builder_attrs["is-archived"].as_bool.should be_true
+  end
+
+  it "serializes structured meta values (JSON::Serializable, NamedTuple, Hash, MetaValue) and omits empty hashes" do
+    article = ArticleResource.new(1, "Meta Ergonomics")
+
+    struct_meta = StructuredPageMeta.new(total: 42, page: 2, empty: true)
+    struct_doc = JSON.parse(JSONAPI.serialize(article, meta: struct_meta))
+    struct_doc["meta"]["total"].as_i.should eq(42)
+    struct_doc["meta"]["page"].as_i.should eq(2)
+    struct_doc["meta"]["empty"].as_bool.should be_true
+
+    nt_doc = JSON.parse(JSONAPI.serialize(article, meta: {total: 10, nested: {cursor: "abc", ok: true}}))
+    nt_doc["meta"]["total"].as_i.should eq(10)
+    nt_doc["meta"]["nested"]["cursor"].as_s.should eq("abc")
+    nt_doc["meta"]["nested"]["ok"].as_bool.should be_true
+
+    hash_doc = JSON.parse(JSONAPI.serialize(article, meta: {"count" => 5, "label" => "ok"}))
+    hash_doc["meta"]["count"].as_i.should eq(5)
+    hash_doc["meta"]["label"].as_s.should eq("ok")
+
+    custom_doc = JSON.parse(JSONAPI.serialize_meta(CustomMetaValue.new("worker")))
+    custom_doc["meta"]["source"].as_s.should eq("worker")
+
+    meta_only_nt = JSON.parse(JSONAPI.serialize_meta({deleted: true, count: 3}))
+    meta_only_nt["meta"]["deleted"].as_bool.should be_true
+    meta_only_nt["meta"]["count"].as_i.should eq(3)
+
+    empty_hash_doc = JSON.parse(JSONAPI.serialize(article, meta: {} of String => JSON::Any))
+    empty_hash_doc.as_h.has_key?("meta").should be_false
+
+    empty_prim_doc = JSON.parse(JSONAPI.serialize(article, meta: {} of String => String))
+    empty_prim_doc.as_h.has_key?("meta").should be_false
+
+    empty_nt_doc = JSON.parse(JSONAPI.serialize(article, meta: NamedTuple.new))
+    empty_nt_doc.as_h.has_key?("meta").should be_false
+
+    rendered = capture_rendered_response do |ctx|
+      JSONAPI.render(ctx, article, meta: {total: 1, page: 1})
+    end
+    JSON.parse(rendered.body)["meta"]["total"].as_i.should eq(1)
+
+    rendered_meta = capture_rendered_response do |ctx|
+      JSONAPI.render_meta(ctx, struct_meta)
+    end
+    JSON.parse(rendered_meta.body)["meta"]["total"].as_i.should eq(42)
+
+    linkage_doc = JSON.parse(JSONAPI.serialize_linkage([JSONAPI.ref("tags", 1)], meta: {total: 1}))
+    linkage_doc["meta"]["total"].as_i.should eq(1)
+  end
+
+  it "builds offset pagination links and validates bounds" do
+    mid = JSONAPI::PaginationLinks.offset(
+      "https://api.example.com/articles?filter[status]=published&page[offset]=99&page[limit]=5",
+      offset: 10,
+      limit: 10,
+      total_count: 35,
+      query: URI::Params{"sort" => "-created_at"},
+    )
+    mid["self"].as(String).should contain("filter%5Bstatus%5D=published")
+    mid["self"].as(String).should contain("sort=-created_at")
+    mid["self"].as(String).should_not contain("page%5Boffset%5D=99")
+    mid["self"].as(String).should contain("page%5Boffset%5D=10&page%5Blimit%5D=10")
+    mid["first"].as(String).should contain("page%5Boffset%5D=0&page%5Blimit%5D=10")
+    mid["prev"].as(String).should contain("page%5Boffset%5D=0&page%5Blimit%5D=10")
+    mid["next"].as(String).should contain("page%5Boffset%5D=20&page%5Blimit%5D=10")
+    mid["last"].as(String).should contain("page%5Boffset%5D=30&page%5Blimit%5D=10")
+
+    unaligned = JSONAPI::PaginationLinks.offset(
+      "https://api.example.com/articles",
+      offset: 5,
+      limit: 10,
+      total_count: 20,
+    )
+    unaligned["prev"].should eq("https://api.example.com/articles?page%5Boffset%5D=0&page%5Blimit%5D=10")
+    unaligned["next"].should eq("https://api.example.com/articles?page%5Boffset%5D=15&page%5Blimit%5D=10")
+    unaligned["last"].should eq("https://api.example.com/articles?page%5Boffset%5D=10&page%5Blimit%5D=10")
+
+    first_empty = JSONAPI::PaginationLinks.offset(
+      "https://api.example.com/articles",
+      offset: 0,
+      limit: 10,
+      total_count: 0,
+      include_null_links: true,
+    )
+    first_empty["prev"].should be_nil
+    first_empty["next"].should be_nil
+    first_empty["last"].should eq("https://api.example.com/articles?page%5Boffset%5D=0&page%5Blimit%5D=10")
+
+    has_more_only = JSONAPI::PaginationLinks.offset(
+      "https://api.example.com/articles",
+      offset: 0,
+      limit: 25,
+      has_more: true,
+      include_null_links: true,
+    )
+    has_more_only["next"].should eq("https://api.example.com/articles?page%5Boffset%5D=25&page%5Blimit%5D=25")
+    has_more_only["last"].should be_nil
+
+    expect_raises(ArgumentError) { JSONAPI::PaginationLinks.offset("/articles", offset: -1, limit: 10) }
+    expect_raises(ArgumentError) { JSONAPI::PaginationLinks.offset("/articles", offset: 0, limit: 0) }
+    expect_raises(ArgumentError) { JSONAPI::PaginationLinks.offset("/articles", offset: 0, limit: 10, total_count: -1) }
+  end
+
+  it "supports optional SHA-256 ETag generation and 304 Not Modified responses in render helpers" do
+    article = ArticleResource.new(1, "ETag Resource")
+
+    without_etag = capture_rendered_response do |ctx|
+      JSONAPI.render(ctx, article)
+    end
+    without_etag.headers["ETag"]?.should be_nil
+
+    first = capture_rendered_response do |ctx|
+      JSONAPI.render(ctx, article, etag: true)
+    end
+    first.status.should eq(HTTP::Status::OK)
+    etag = first.headers["ETag"]
+    etag.should match(/\A"[0-9a-f]{64}"\z/)
+    first.body.should_not be_empty
+
+    exact_match = capture_rendered_response(headers: HTTP::Headers{"If-None-Match" => etag}) do |ctx|
+      JSONAPI.render(ctx, article, etag: true)
+    end
+    exact_match.status.should eq(HTTP::Status::NOT_MODIFIED)
+    exact_match.headers["ETag"].should eq(etag)
+    exact_match.body.should be_empty
+
+    weak_match = capture_rendered_response(headers: HTTP::Headers{"If-None-Match" => %("other", W/#{etag})}) do |ctx|
+      JSONAPI.render(ctx, article, etag: true)
+    end
+    weak_match.status.should eq(HTTP::Status::NOT_MODIFIED)
+
+    wildcard_match = capture_rendered_response(method: "HEAD", headers: HTTP::Headers{"If-None-Match" => "*"}) do |ctx|
+      JSONAPI.render(ctx, article, etag: true)
+    end
+    wildcard_match.status.should eq(HTTP::Status::NOT_MODIFIED)
+
+    mismatch = capture_rendered_response(headers: HTTP::Headers{"If-None-Match" => %("stale")}) do |ctx|
+      JSONAPI.render(ctx, article, etag: true)
+    end
+    mismatch.status.should eq(HTTP::Status::OK)
+    mismatch.headers["ETag"].should eq(etag)
+    mismatch.body.should_not be_empty
+
+    post_req = capture_rendered_response(method: "POST", headers: HTTP::Headers{"If-None-Match" => etag}) do |ctx|
+      JSONAPI.render(ctx, article, status: HTTP::Status::CREATED, etag: true)
+    end
+    post_req.status.should eq(HTTP::Status::CREATED)
+
+    meta_first = capture_rendered_response do |ctx|
+      JSONAPI.render_meta(ctx, {ok: true}, etag: true)
+    end
+    meta_304 = capture_rendered_response(headers: HTTP::Headers{"If-None-Match" => meta_first.headers["ETag"]}) do |ctx|
+      JSONAPI.render_meta(ctx, {ok: true}, etag: true)
+    end
+    meta_304.status.should eq(HTTP::Status::NOT_MODIFIED)
+
+    linkage_first = capture_rendered_response do |ctx|
+      JSONAPI.render_linkage(ctx, [JSONAPI.ref("tags", 1)], etag: true)
+    end
+    linkage_304 = capture_rendered_response(headers: HTTP::Headers{"If-None-Match" => linkage_first.headers["ETag"]}) do |ctx|
+      JSONAPI.render_linkage(ctx, [JSONAPI.ref("tags", 1)], etag: true)
+    end
+    linkage_304.status.should eq(HTTP::Status::NOT_MODIFIED)
   end
 end

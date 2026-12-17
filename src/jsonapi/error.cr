@@ -75,9 +75,10 @@ module JSONAPI
       @detail : String? = nil,
       @source : ErrorSource? = nil,
       links : LinksInput? = nil,
-      @meta : Meta? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
     )
       @links = LinksWriter.normalize(links)
+      @meta = MetaNormalizer.normalize(meta)
       @status = case status
                 when HTTP::Status then status.code.to_s
                 when Int32        then status.to_s
@@ -138,10 +139,11 @@ module JSONAPI
       @errors : Array(ErrorObject),
       @include_version : Bool = true,
       links : LinksInput? = nil,
-      @meta : Meta? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
       @jsonapi : JsonApiObject? = nil,
     )
       @links = LinksWriter.normalize(links)
+      @meta = MetaNormalizer.normalize(meta)
     end
 
     def to_json(json : JSON::Builder) : Nil
@@ -191,9 +193,133 @@ module JSONAPI
 
     def initialize(
       error : ErrorObject,
-      http_status : HTTP::Status = HTTP::Status::BAD_REQUEST,
+      http_status : HTTP::Status? = nil,
     )
-      initialize([error], http_status, error.detail || error.title)
+      resolved_status = http_status || Error.parse_http_status(error.status) || HTTP::Status::BAD_REQUEST
+      initialize([error], resolved_status, error.detail || error.title)
+    end
+
+    def self.not_found(
+      detail : String? = nil,
+      code : String? = "not_found",
+      title : String? = "Not Found",
+      pointer : String? = nil,
+      parameter : String? = nil,
+      header : String? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
+      id : String? = nil,
+    ) : self
+      build(HTTP::Status::NOT_FOUND, detail, code, title, pointer, parameter, header, meta, id)
+    end
+
+    def self.unauthorized(
+      detail : String? = nil,
+      code : String? = "unauthorized",
+      title : String? = "Unauthorized",
+      pointer : String? = nil,
+      parameter : String? = nil,
+      header : String? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
+      id : String? = nil,
+    ) : self
+      build(HTTP::Status::UNAUTHORIZED, detail, code, title, pointer, parameter, header, meta, id)
+    end
+
+    def self.forbidden(
+      detail : String? = nil,
+      code : String? = "forbidden",
+      title : String? = "Forbidden",
+      pointer : String? = nil,
+      parameter : String? = nil,
+      header : String? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
+      id : String? = nil,
+    ) : self
+      build(HTTP::Status::FORBIDDEN, detail, code, title, pointer, parameter, header, meta, id)
+    end
+
+    def self.conflict(
+      detail : String? = nil,
+      code : String? = "conflict",
+      title : String? = "Conflict",
+      pointer : String? = nil,
+      parameter : String? = nil,
+      header : String? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
+      id : String? = nil,
+    ) : self
+      build(HTTP::Status::CONFLICT, detail, code, title, pointer, parameter, header, meta, id)
+    end
+
+    def self.unprocessable(
+      detail : String? = nil,
+      code : String? = "unprocessable_entity",
+      title : String? = "Unprocessable Entity",
+      pointer : String? = nil,
+      parameter : String? = nil,
+      header : String? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
+      id : String? = nil,
+    ) : self
+      build(HTTP::Status::UNPROCESSABLE_ENTITY, detail, code, title, pointer, parameter, header, meta, id)
+    end
+
+    def self.too_many_requests(
+      detail : String? = nil,
+      code : String? = "too_many_requests",
+      title : String? = "Too Many Requests",
+      pointer : String? = nil,
+      parameter : String? = nil,
+      header : String? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
+      id : String? = nil,
+    ) : self
+      build(HTTP::Status::TOO_MANY_REQUESTS, detail, code, title, pointer, parameter, header, meta, id)
+    end
+
+    def self.internal_error(
+      detail : String? = nil,
+      code : String? = "internal_server_error",
+      title : String? = "Internal Server Error",
+      pointer : String? = nil,
+      parameter : String? = nil,
+      header : String? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
+      id : String? = nil,
+    ) : self
+      build(HTTP::Status::INTERNAL_SERVER_ERROR, detail, code, title, pointer, parameter, header, meta, id)
+    end
+
+    protected def self.parse_http_status(status : String?) : HTTP::Status?
+      code = status.try(&.to_i32?)
+      return unless code
+      HTTP::Status.from_value?(code)
+    end
+
+    private def self.build(
+      status : HTTP::Status,
+      detail : String?,
+      code : String?,
+      title : String?,
+      pointer : String?,
+      parameter : String?,
+      header : String?,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)?,
+      id : String?,
+    ) : self
+      source = if pointer || parameter || header
+                 ErrorSource.new(pointer: pointer, parameter: parameter, header: header)
+               end
+      err = ErrorObject.new(
+        id: id,
+        status: status,
+        code: code,
+        title: title,
+        detail: detail,
+        source: source,
+        meta: meta,
+      )
+      new([err], status, detail || title)
     end
 
     def to_document(include_version : Bool = true, jsonapi : JsonApiObject? = nil) : ErrorDocument

@@ -15,7 +15,7 @@ module JSONAPI
       fields : Hash(String, Array(String))? = nil,
       query : QueryParams? = nil,
       links : LinksInput? = nil,
-      meta : Meta? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : String
@@ -41,7 +41,7 @@ module JSONAPI
       fields : Hash(String, Array(String))? = nil,
       query : QueryParams? = nil,
       links : LinksInput? = nil,
-      meta : Meta? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : Nil
@@ -63,7 +63,7 @@ module JSONAPI
     end
 
     def self.serialize_meta(
-      meta : Meta,
+      meta : Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue,
       links : LinksInput? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
@@ -75,7 +75,7 @@ module JSONAPI
 
     def self.serialize_meta(
       io : IO,
-      meta : Meta,
+      meta : Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue,
       links : LinksInput? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
@@ -98,7 +98,7 @@ module JSONAPI
     def self.serialize_linkage(
       data : (Resource | Enumerable(Resource))?,
       links : LinksInput? = nil,
-      meta : Meta? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : String
@@ -118,7 +118,7 @@ module JSONAPI
       io : IO,
       data : (Resource | Enumerable(Resource))?,
       links : LinksInput? = nil,
-      meta : Meta? = nil,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)? = nil,
       include_version : Bool = true,
       jsonapi : JsonApiObject? = nil,
     ) : Nil
@@ -178,15 +178,26 @@ module JSONAPI
     private def self.write_envelope_extras(
       writer : FastWriter,
       links : LinksInput?,
-      meta : Meta?,
+      meta : (Hash | NamedTuple | JSON::Serializable | JSON::Any | MetaValue)?,
     ) : Nil
       if links && !links.empty?
         writer.write_raw(%(,"links":))
         LinksWriter.write_fast(writer, links)
       end
-      if meta && !meta.empty?
+      if meta && !empty_meta?(meta)
         writer.write_raw(%(,"meta":))
         writer.write_meta(meta)
+      end
+    end
+
+    private def self.empty_meta?(meta) : Bool
+      case meta
+      when Hash, NamedTuple
+        meta.empty?
+      when JSON::Any
+        (hash = meta.as_h?) ? hash.empty? : false
+      else
+        false
       end
     end
 

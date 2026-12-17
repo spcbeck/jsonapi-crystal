@@ -155,4 +155,67 @@ describe JSONAPI::Deserializer do
     missing.http_status.should eq(HTTP::Status::BAD_REQUEST)
     missing.errors[0].source.try(&.pointer).should eq("/data/id")
   end
+
+  it "enforces require_attributes when requested" do
+    ok_default = JSONAPI.deserialize(%({"data":{"type":"articles"}}), expected_type: "articles")
+    ok_default.attributes.should be_empty
+
+    ok_empty_obj = JSONAPI.deserialize(
+      %({"data":{"type":"articles","attributes":{}}}),
+      expected_type: "articles",
+      require_attributes: true,
+    )
+    ok_empty_obj.attributes.should be_empty
+
+    missing_attrs = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(%({"data":{"type":"articles"}}), expected_type: "articles", require_attributes: true)
+    end
+    missing_attrs.http_status.should eq(HTTP::Status::BAD_REQUEST)
+    missing_attrs.errors[0].code.should eq("missing_attributes")
+    missing_attrs.errors[0].source.try(&.pointer).should eq("/data/attributes")
+
+    null_attrs = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(%({"data":{"type":"articles","attributes":null}}), require_attributes: true)
+    end
+    null_attrs.errors[0].code.should eq("missing_attributes")
+    null_attrs.errors[0].source.try(&.pointer).should eq("/data/attributes")
+  end
+
+  it "deserializes directly from HTTP::Request and handles missing or blank bodies cleanly" do
+    req = HTTP::Request.new(
+      "POST",
+      "/api/articles",
+      body: %({"data":{"type":"articles","attributes":{"title":"From Request"}}}),
+    )
+    input = JSONAPI.deserialize(req, expected_type: "articles", require_attributes: true)
+    input.attributes_as(ArticlePayload).title.should eq("From Request")
+
+    linkage_req = HTTP::Request.new(
+      "PATCH",
+      "/api/articles/1/relationships/author",
+      body: %({"data":{"type":"people","id":"9"}}),
+    )
+    linkage = JSONAPI.deserialize_linkage(linkage_req, expected_type: "people")
+    linkage.id.should eq("9")
+
+    nil_body_req = HTTP::Request.new("POST", "/api/articles")
+    nil_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(nil_body_req, expected_type: "articles")
+    end
+    nil_err.http_status.should eq(HTTP::Status::BAD_REQUEST)
+    nil_err.errors[0].code.should eq("invalid_json")
+
+    blank_body_req = HTTP::Request.new("POST", "/api/articles", body: "   \n  ")
+    blank_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(blank_body_req, expected_type: "articles")
+    end
+    blank_err.http_status.should eq(HTTP::Status::BAD_REQUEST)
+    blank_err.errors[0].code.should eq("invalid_json")
+
+    blank_linkage_req = HTTP::Request.new("PATCH", "/api/articles/1/relationships/tags", body: "")
+    blank_linkage_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize_linkage(blank_linkage_req)
+    end
+    blank_linkage_err.errors[0].code.should eq("invalid_json")
+  end
 end

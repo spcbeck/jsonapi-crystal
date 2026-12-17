@@ -123,13 +123,41 @@ module JSONAPI
 
       macro finished
         \{% unless @type.abstract? %}
+          def self.jsonapi_attribute_names : Array(String)
+            \{% if JSONAPI_ATTRS.empty? %}
+              [] of String
+            \{% else %}
+              [\{{ JSONAPI_ATTRS.map(&.[0]).splat }}]
+            \{% end %}
+          end
+
+          def self.jsonapi_relationship_names : Array(String)
+            \{% if JSONAPI_RELS.empty? %}
+              [] of String
+            \{% else %}
+              [\{{ JSONAPI_RELS.map(&.[0]).splat }}]
+            \{% end %}
+          end
+
+          def self.jsonapi_field_names : Array(String)
+            \{% if JSONAPI_ATTRS.empty? && JSONAPI_RELS.empty? %}
+              [] of String
+            \{% else %}
+              [\{{ (JSONAPI_ATTRS.map(&.[0]) + JSONAPI_RELS.map(&.[0])).splat }}]
+            \{% end %}
+          end
+
           def write_jsonapi_attributes(json : JSON::Builder, allowed : (Array(String) | Set(String))?) : Nil
             \{% for pair in JSONAPI_ATTRS %}
               \{% key = pair[0] %}
               \{% getter_name = pair[1] %}
+              \{% has_exact = @type.has_method?(getter_name) || @type.ancestors.any?(&.has_method?(getter_name)) %}
+              \{% pred_name = "#{getter_name.id}?" %}
+              \{% has_pred = !getter_name.ends_with?("?") && (@type.has_method?(pred_name) || @type.ancestors.any?(&.has_method?(pred_name))) %}
+              \{% call_name = (!has_exact && has_pred) ? pred_name : getter_name %}
               if allowed.nil? || allowed.includes?(\{{ key }})
                 json.field(\{{ key }}) do
-                  \{{ getter_name.id }}.to_json(json)
+                  \{{ call_name.id }}.to_json(json)
                 end
               end
             \{% end %}
@@ -140,10 +168,14 @@ module JSONAPI
             \{% for pair in JSONAPI_ATTRS %}
               \{% key = pair[0] %}
               \{% getter_name = pair[1] %}
+              \{% has_exact = @type.has_method?(getter_name) || @type.ancestors.any?(&.has_method?(getter_name)) %}
+              \{% pred_name = "#{getter_name.id}?" %}
+              \{% has_pred = !getter_name.ends_with?("?") && (@type.has_method?(pred_name) || @type.ancestors.any?(&.has_method?(pred_name))) %}
+              \{% call_name = (!has_exact && has_pred) ? pred_name : getter_name %}
               if allowed.nil? || allowed.includes?(\{{ key }})
                 writer.write_byte(','.ord.to_u8) if wrote_attr
                 writer.write_raw(\{{ "\"#{key.id}\":" }})
-                writer.write_value(\{{ getter_name.id }})
+                writer.write_value(\{{ call_name.id }})
                 wrote_attr = true
               end
             \{% end %}
@@ -344,8 +376,14 @@ module JSONAPI
 
     # Declares the JSON:API `type` string for this resource class.
     macro jsonapi_type(name)
+      JSONAPI_TYPE = {{ name.id.stringify }}
+
+      def self.jsonapi_type : String
+        JSONAPI_TYPE
+      end
+
       def jsonapi_type : String
-        {{ name.id.stringify }}
+        JSONAPI_TYPE
       end
     end
 
@@ -382,14 +420,16 @@ module JSONAPI
       {% end %}
     end
 
-    # Exposes a single attribute with an optional serialized `key` or value block.
-    macro jsonapi_attribute(name, key = nil, &block)
+    # Exposes a single attribute with an optional serialized `key`, `method`, or value block.
+    macro jsonapi_attribute(name, key = nil, method = nil, &block)
       {% key_name = key ? key.id.stringify : name.id.stringify %}
       {% if block %}
         def _jsonapi_attr_{{ name.id }}
           {{ block.body }}
         end
         {% JSONAPI_ATTRS << {key_name, "_jsonapi_attr_#{name.id}"} %}
+      {% elsif method %}
+        {% JSONAPI_ATTRS << {key_name, method.id.stringify} %}
       {% else %}
         {% JSONAPI_ATTRS << {key_name, name.id.stringify} %}
       {% end %}

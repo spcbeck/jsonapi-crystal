@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- Class-level resource metadata on `JSONAPI::Resource`: `JSONAPI_TYPE`, `self.jsonapi_type`, `self.jsonapi_attribute_names`, `self.jsonapi_relationship_names`, and `self.jsonapi_field_names`.
+- Compile-time `getter?` boolean attribute fallback in `write_jsonapi_attributes` (`JSON::Builder` and `FastWriter`) and `method:` option on `jsonapi_attribute`.
+- Ergonomic structured `meta` serialization accepting `JSON::Serializable`, `NamedTuple`, `Hash`, `JSON::Any`, and `JSONAPI::MetaValue` directly across `serialize`, `render`, `serialize_meta`, `render_meta`, `serialize_linkage`, `render_linkage`, `render_errors`, `ErrorObject`, `ErrorDocument`, and `JSONAPI.meta`.
+- `JSONAPI::PaginationLinks.offset` helper for `page[offset]` / `page[limit]` pagination links.
+- `allowed_page_params` validation option in `QueryParams#validate!` plus `page_offset` and `page_limit` helpers.
+- Optional SHA-256 `ETag` and `304 Not Modified` handling via `etag: true` on `JSONAPI.render`, `JSONAPI.render_meta`, and `JSONAPI.render_linkage`.
+- `require_attributes : Bool = false` option and `HTTP::Request` overloads on `Deserializer.parse`, `Deserializer.parse_linkage`, `JSONAPI.deserialize`, and `JSONAPI.deserialize_linkage`.
+- Automatic `http_status` derivation from `ErrorObject#status` in `JSONAPI::Error.new` and convenience constructors (`.not_found`, `.unauthorized`, `.forbidden`, `.conflict`, `.unprocessable`, `.too_many_requests`, `.internal_error`).
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

@@ -106,6 +106,14 @@ module JSONAPI
       @page["cursor"]?
     end
 
+    def page_offset : Int32?
+      @page["offset"]?.try(&.to_i32?)
+    end
+
+    def page_limit : Int32?
+      @page["limit"]?.try(&.to_i32?)
+    end
+
     # Returns query parameters matching JSON:API v1.1 §9.5 reserved all-lowercase names
     # that are not standard (`include`, `sort`, `fields[...]`, `filter[...]`, `page[...]`).
     def unknown_reserved_params : Array(String)
@@ -121,12 +129,14 @@ module JSONAPI
       allowed_fields : Hash(String, Array(String))? = nil,
       strict_params : Bool = false,
       allowed_params : Enumerable(String)? = nil,
+      allowed_page_params : Enumerable(String)? = nil,
     ) : self
       errors = [] of ErrorObject
       validate_includes(allowed_includes, errors) if allowed_includes
       validate_sorts(allowed_sorts, errors) if allowed_sorts
       validate_filters(allowed_filters, errors) if allowed_filters
       validate_fields(allowed_fields, errors) if allowed_fields
+      validate_page_params(allowed_page_params, errors) if allowed_page_params
       validate_unknown_params(strict_params, allowed_params, errors)
 
       raise QueryParamError.new(errors) unless errors.empty?
@@ -207,6 +217,22 @@ module JSONAPI
           title: "Unsupported Filter Parameter",
           detail: "Filter '#{name}' is not supported",
           source: ErrorSource.new(parameter: "filter[#{name}]"),
+        )
+      end
+    end
+
+    private def validate_page_params(allowed : Enumerable(String), errors : Array(ErrorObject)) : Nil
+      return if @page.empty?
+
+      allowed_set = fast_lookup_set(allowed)
+      @page.each_key do |name|
+        next if contains_allowed?(allowed, allowed_set, name)
+        errors << ErrorObject.new(
+          status: HTTP::Status::BAD_REQUEST,
+          code: "invalid_page_parameter",
+          title: "Unsupported Page Parameter",
+          detail: "Page parameter '#{name}' is not supported",
+          source: ErrorSource.new(parameter: "page[#{name}]"),
         )
       end
     end

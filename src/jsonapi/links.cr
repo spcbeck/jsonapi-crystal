@@ -4,6 +4,94 @@ require "./version"
 
 module JSONAPI
   alias Meta = Hash(String, JSON::Any)
+
+  # Optional marker module for custom `to_json` structs/classes passed directly as `meta:`
+  # without including `JSON::Serializable`.
+  module MetaValue
+  end
+
+  # :nodoc:
+  module MetaNormalizer
+    def self.normalize(meta : Nil) : Meta?
+      nil
+    end
+
+    def self.normalize(meta : Meta) : Meta?
+      meta
+    end
+
+    def self.normalize(meta : Hash) : Meta?
+      from_hash(meta)
+    end
+
+    def self.normalize(meta : NamedTuple) : Meta?
+      from_named_tuple(meta)
+    end
+
+    def self.normalize(meta : JSON::Any) : Meta?
+      meta.as_h? || raise ArgumentError.new("JSON:API meta must be a JSON object")
+    end
+
+    def self.normalize(meta : JSON::Serializable | MetaValue) : Meta?
+      from_serializable(meta)
+    end
+
+    def self.from_hash(values : Hash) : Meta
+      result = Meta.new(initial_capacity: values.size)
+      values.each do |key, value|
+        result[key.to_s] = to_json_any(value)
+      end
+      result
+    end
+
+    def self.from_named_tuple(values : NamedTuple) : Meta
+      result = Meta.new(initial_capacity: values.size)
+      values.each do |key, value|
+        result[key.to_s] = to_json_any(value)
+      end
+      result
+    end
+
+    def self.from_serializable(value) : Meta
+      parsed = JSON.parse(value.to_json)
+      parsed.as_h? || raise ArgumentError.new("JSON:API meta must serialize to a JSON object")
+    end
+
+    def self.to_json_any(value : JSON::Any) : JSON::Any
+      value
+    end
+
+    def self.to_json_any(value : (Bool | String | Int64 | Float64)?) : JSON::Any
+      JSON::Any.new(value)
+    end
+
+    def self.to_json_any(value : Int) : JSON::Any
+      JSON::Any.new(value.to_i64)
+    end
+
+    def self.to_json_any(value : Float) : JSON::Any
+      JSON::Any.new(value.to_f64)
+    end
+
+    def self.to_json_any(value : Array) : JSON::Any
+      items = Array(JSON::Any).new(value.size)
+      value.each { |item| items << to_json_any(item) }
+      JSON::Any.new(items)
+    end
+
+    def self.to_json_any(value : Hash) : JSON::Any
+      JSON::Any.new(from_hash(value))
+    end
+
+    def self.to_json_any(value : NamedTuple) : JSON::Any
+      JSON::Any.new(from_named_tuple(value))
+    end
+
+    def self.to_json_any(value) : JSON::Any
+      JSON.parse(value.to_json)
+    end
+  end
+
   alias Link = (String | LinkObject)?
   alias Links = Hash(String, Link)
   alias LinksInput = Hash(String, Link) | Hash(String, String) | Hash(String, String?) | Hash(String, LinkObject) | Hash(String, LinkObject?) | Hash(String, String | LinkObject)
@@ -255,6 +343,10 @@ module JSONAPI
   # Builds standard JSON:API pagination links (`self`, `first`, `prev`, `next`, `last`)
   # while preserving any non-pagination query parameters.
   module PaginationLinks
+    private PAGE_NUMBER_PARAMS = {"page[number]", "page[size]"}
+    private CURSOR_PAGE_PARAMS = {"page[number]", "page[size]", "page[cursor]"}
+    private OFFSET_PAGE_PARAMS = {"page[offset]", "page[limit]"}
+
     def self.build(
       base_url : String,
       page : Int32,
@@ -267,7 +359,7 @@ module JSONAPI
       raise ArgumentError.new("per_page must be >= 1") if per_page < 1
 
       total_pages = Math.max(1, ((total_count.to_i64 + per_page - 1) // per_page).to_i32)
-      base_prefix = build_base_prefix(base_url, query)
+      base_prefix = build_base_prefix(base_url, query, PAGE_NUMBER_PARAMS)
 
       links = Links.new(initial_capacity: 5)
       links["self"] = page_url(base_prefix, page, per_page)
@@ -300,7 +392,7 @@ module JSONAPI
       raise ArgumentError.new("size must be >= 1") if size && size < 1
 
       clean_base, existing_query = split_base_url(base_url)
-      preserved = encode_preserved_params(existing_query, query, skip_cursor: true)
+      preserved = encode_preserved_params(existing_query, query, CURSOR_PAGE_PARAMS)
 
       links = Links.new(initial_capacity: 3)
       links["self"] = cursor_url(clean_base, preserved, current_cursor, size)
@@ -309,22 +401,55 @@ module JSONAPI
       links
     end
 
-    private def self.build_base_prefix(base_url : String, query : URI::Params?) : String
+    # Builds offset-based JSON:API pagination links (`self`, `first`, `prev`, `next`, `last`)
+    # using `page[offset]` and `page[limit]` while preserving non-pagination query parameters.
+    def self.offset(
+      base_url : String,
+      offset : Int64 | Int32,
+      limit : Int32,
+      total_count : (Int64 | Int32)? = nil,
+      has_more : Bool? = nil,
+      query : URI::Params? = nil,
+      include_null_links : Bool = false,
+    ) : Links
+      raise ArgumentError.new("offset must be >= 0") if offset < 0
+      raise ArgumentError.new("limit must be >= 1") if limit < 1
+      raise ArgumentError.new("total_count must be >= 0") if total_count && total_count < 0
+
+      offset_i64 = offset.to_i64
+      limit_i64 = limit.to_i64
+      total_i64 = total_count.try(&.to_i64)
+      base_prefix = build_base_prefix(base_url, query, OFFSET_PAGE_PARAMS)
+
+      links = Links.new(initial_capacity: 5)
+      links["self"] = offset_url(base_prefix, offset_i64, limit)
+      links["first"] = offset_url(base_prefix, 0_i64, limit)
+      assign_offset_prev_link(links, base_prefix, offset_i64, limit_i64, limit, include_null_links)
+      assign_offset_next_link(links, base_prefix, offset_i64, limit_i64, limit, total_i64, has_more, include_null_links)
+      assign_offset_last_link(links, base_prefix, limit_i64, limit, total_i64, include_null_links)
+      links
+    end
+
+    private def self.build_base_prefix(
+      base_url : String,
+      query : URI::Params?,
+      stripped_params,
+    ) : String
       clean_base, existing_query = split_base_url(base_url)
-      encoded = encode_preserved_params(existing_query, query)
+      encoded = encode_preserved_params(existing_query, query, stripped_params)
       encoded.empty? ? "#{clean_base}?" : "#{clean_base}?#{encoded}&"
     end
 
     private def self.encode_preserved_params(
       existing_query : URI::Params?,
       query : URI::Params?,
-      skip_cursor : Bool = false,
+      stripped_params,
     ) : String
       return "" if (existing_query.nil? || existing_query.empty?) && (query.nil? || query.empty?)
 
       URI::Params.build do |form|
-        append_preserved_params(form, existing_query, query, skip_cursor)
-        append_preserved_params(form, query, nil, skip_cursor)
+        append_preserved_params(form, existing_query, stripped_params, query)
+        append_preserved_params(form, query, stripped_params, nil)
       end
     end
 
@@ -342,20 +467,16 @@ module JSONAPI
     private def self.append_preserved_params(
       form : URI::Params::Builder,
       params : URI::Params?,
+      stripped_params,
       override : URI::Params? = nil,
-      skip_cursor : Bool = false,
     ) : Nil
       return unless params
 
       params.each do |key, value|
-        next if pagination_param?(key, skip_cursor)
+        next if stripped_params.includes?(key)
         next if override && override.has_key?(key)
         form.add(key, value)
       end
-    end
-
-    private def self.pagination_param?(key : String, skip_cursor : Bool) : Bool
-      key == "page[number]" || key == "page[size]" || (skip_cursor && key == "page[cursor]")
     end
 
     private def self.assign_optional_cursor_link(
@@ -374,6 +495,55 @@ module JSONAPI
       end
     end
 
+    private def self.assign_offset_prev_link(
+      links : Links,
+      base_prefix : String,
+      offset_i64 : Int64,
+      limit_i64 : Int64,
+      limit : Int32,
+      include_null_links : Bool,
+    ) : Nil
+      if offset_i64 > 0
+        links["prev"] = offset_url(base_prefix, Math.max(0_i64, offset_i64 - limit_i64), limit)
+      elsif include_null_links
+        links["prev"] = nil
+      end
+    end
+
+    private def self.assign_offset_next_link(
+      links : Links,
+      base_prefix : String,
+      offset_i64 : Int64,
+      limit_i64 : Int64,
+      limit : Int32,
+      total_i64 : Int64?,
+      has_more : Bool?,
+      include_null_links : Bool,
+    ) : Nil
+      show_next = !has_more.nil? ? has_more : (!total_i64.nil? && offset_i64 + limit_i64 < total_i64)
+      if show_next
+        links["next"] = offset_url(base_prefix, offset_i64 + limit_i64, limit)
+      elsif include_null_links
+        links["next"] = nil
+      end
+    end
+
+    private def self.assign_offset_last_link(
+      links : Links,
+      base_prefix : String,
+      limit_i64 : Int64,
+      limit : Int32,
+      total_i64 : Int64?,
+      include_null_links : Bool,
+    ) : Nil
+      if total_i64
+        last_offset = total_i64 == 0 ? 0_i64 : ((total_i64 - 1) // limit_i64) * limit_i64
+        links["last"] = offset_url(base_prefix, last_offset, limit)
+      elsif include_null_links
+        links["last"] = nil
+      end
+    end
+
     private def self.cursor_url(
       clean_base : String,
       preserved : String,
@@ -385,6 +555,10 @@ module JSONAPI
       parts << "page%5Bcursor%5D=#{URI.encode_www_form(cursor)}" if cursor
       parts << "page%5Bsize%5D=#{size}" if size
       parts.empty? ? clean_base : "#{clean_base}?#{parts.join('&')}"
+    end
+
+    private def self.offset_url(base_prefix : String, offset : Int64, limit : Int32) : String
+      "#{base_prefix}page%5Boffset%5D=#{offset}&page%5Blimit%5D=#{limit}"
     end
 
     private def self.page_url(base_prefix : String, page_num : Int32, per_page : Int32) : String

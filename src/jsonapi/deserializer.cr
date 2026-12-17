@@ -1,3 +1,4 @@
+require "http"
 require "json"
 require "./error"
 
@@ -121,7 +122,7 @@ module JSONAPI
       source = @raw_attributes || @attributes_store.to_hash.to_json
       T.from_json(source)
     rescue ex : JSON::SerializableError
-      pointer = if attr = ex.attribute
+      pointer = if (attr = ex.attribute) && !attr.empty?
                   escaped = attr.gsub('~', "~0").gsub('/', "~1")
                   "/data/attributes/#{escaped}"
                 else
@@ -147,10 +148,27 @@ module JSONAPI
       relationships : Hash(String, RelationshipInput)
 
     def self.parse(
+      request : HTTP::Request,
+      expected_type : String? = nil,
+      require_id : Bool = false,
+      expected_id : (String | Int)? = nil,
+      require_attributes : Bool = false,
+    ) : ResourceInput
+      parse(
+        read_request_body(request),
+        expected_type: expected_type,
+        require_id: require_id,
+        expected_id: expected_id,
+        require_attributes: require_attributes,
+      )
+    end
+
+    def self.parse(
       body : String | IO,
       expected_type : String? = nil,
       require_id : Bool = false,
       expected_id : (String | Int)? = nil,
+      require_attributes : Bool = false,
     ) : ResourceInput
       pull = JSON::PullParser.new(body)
       unless pull.kind.begin_object?
@@ -161,7 +179,13 @@ module JSONAPI
       fields : ParsedResourceFields? = nil
       pull.read_object do |key|
         if key == "data"
-          fields = read_primary_resource(pull, expected_type, require_id, expected_id_str)
+          fields = read_primary_resource(
+            pull,
+            expected_type,
+            require_id,
+            expected_id_str,
+            require_attributes,
+          )
         else
           pull.skip
         end
@@ -184,6 +208,14 @@ module JSONAPI
         code: "invalid_json",
         title: "Invalid JSON",
       )
+    end
+
+    # Parses a top-level relationship linkage document (`/relationships/*`) from an `HTTP::Request`.
+    def self.parse_linkage(
+      request : HTTP::Request,
+      expected_type : String? = nil,
+    ) : RelationshipInput
+      parse_linkage(read_request_body(request), expected_type: expected_type)
     end
 
     # Parses a top-level relationship linkage document (`/relationships/*`).
@@ -214,11 +246,33 @@ module JSONAPI
       )
     end
 
+    private def self.read_request_body(request : HTTP::Request) : String
+      body_io = request.body
+      unless body_io
+        raise DeserializationError.new(
+          "Request body is required",
+          code: "invalid_json",
+          title: "Invalid JSON",
+        )
+      end
+
+      raw = body_io.gets_to_end
+      if raw.blank?
+        raise DeserializationError.new(
+          "Request body must not be blank",
+          code: "invalid_json",
+          title: "Invalid JSON",
+        )
+      end
+      raw
+    end
+
     private def self.read_primary_resource(
       pull : JSON::PullParser,
       expected_type : String?,
       require_id : Bool,
       expected_id : String?,
+      require_attributes : Bool,
     ) : ParsedResourceFields
       unless pull.kind.begin_object?
         raise DeserializationError.new("Top-level 'data' member must be a resource object", pointer: "/data")
@@ -252,6 +306,14 @@ module JSONAPI
         pointer: "/data/type",
       )
       validate_primary_id(id_val, require_id, expected_id)
+      if require_attributes && raw_attributes.nil?
+        raise DeserializationError.new(
+          "Resource 'attributes' is required",
+          pointer: "/data/attributes",
+          code: "missing_attributes",
+          title: "Missing Attributes",
+        )
+      end
 
       ParsedResourceFields.new(
         type: resolved_type,

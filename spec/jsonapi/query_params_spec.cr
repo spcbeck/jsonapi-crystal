@@ -76,4 +76,30 @@ describe JSONAPI::QueryParams do
     end
     allowlist_err.errors.map(&.source.try(&.parameter)).should eq(["baz", "camelCase"])
   end
+
+  it "validates allowed_page_params and exposes page_offset / page_limit helpers" do
+    offset_query = JSONAPI.parse_query("page[offset]=20&page[limit]=10")
+    offset_query.page_offset.should eq(20)
+    offset_query.page_limit.should eq(10)
+    offset_query.validate!(allowed_page_params: ["offset", "limit"]).should be(offset_query)
+    offset_query.validate!.should be(offset_query)
+
+    disallowed = JSONAPI.parse_query("page[number]=1&page[cursor]=abc")
+    err = expect_raises(JSONAPI::QueryParamError) do
+      disallowed.validate!(allowed_page_params: ["number", "size"])
+    end
+    err.http_status.should eq(HTTP::Status::BAD_REQUEST)
+    err.errors.size.should eq(1)
+    err.errors[0].code.should eq("invalid_page_parameter")
+    err.errors[0].source.try(&.parameter).should eq("page[cursor]")
+
+    empty_allowlist_err = expect_raises(JSONAPI::QueryParamError) do
+      JSONAPI.parse_query("page[number]=1").validate!(allowed_page_params: [] of String)
+    end
+    empty_allowlist_err.errors[0].code.should eq("invalid_page_parameter")
+    empty_allowlist_err.errors[0].source.try(&.parameter).should eq("page[number]")
+
+    no_page = JSONAPI.parse_query("include=author")
+    no_page.validate!(allowed_page_params: [] of String).should be(no_page)
+  end
 end

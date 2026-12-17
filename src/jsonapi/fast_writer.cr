@@ -72,6 +72,34 @@ module JSONAPI
       JSON.build(@io) { |builder| meta.to_json(builder) }
     end
 
+    def write_meta(meta : Hash) : Nil
+      write_byte('{'.ord.to_u8)
+      first = true
+      meta.each do |key, value|
+        write_byte(','.ord.to_u8) unless first
+        first = false
+        write_key(key.to_s)
+        write_value(value)
+      end
+      write_byte('}'.ord.to_u8)
+    end
+
+    def write_meta(meta : NamedTuple) : Nil
+      write_byte('{'.ord.to_u8)
+      first = true
+      meta.each do |key, value|
+        write_byte(','.ord.to_u8) unless first
+        first = false
+        write_key(key.to_s)
+        write_value(value)
+      end
+      write_byte('}'.ord.to_u8)
+    end
+
+    def write_meta(meta) : Nil
+      JSON.build(@io) { |builder| meta.to_json(builder) }
+    end
+
     private def write_escaped_byte(byte : UInt8) : Nil
       case byte
       when 0x22_u8 then @io << %(\\")
