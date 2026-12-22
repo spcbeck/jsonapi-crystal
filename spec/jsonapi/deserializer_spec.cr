@@ -218,4 +218,131 @@ describe JSONAPI::Deserializer do
     end
     blank_linkage_err.errors[0].code.should eq("invalid_json")
   end
+
+  it "enforces max_body_bytes across String, IO, and HTTP::Request inputs and linkage payloads" do
+    payload = %({"data":{"type":"articles","attributes":{"title":"café"}}})
+    byte_len = payload.bytesize.to_i64
+    byte_len.should be > payload.size
+
+    # Exact byte limit passes (including multi-byte UTF-8) and Int32 literals autocast to Int64?
+    input = JSONAPI.deserialize(payload, expected_type: "articles", max_body_bytes: byte_len)
+    input.attribute("title").as_s.should eq("café")
+
+    io_input = JSONAPI.deserialize(IO::Memory.new(payload), expected_type: "articles", max_body_bytes: byte_len)
+    io_input.attribute("title").as_s.should eq("café")
+
+    # One byte over limit rejects with 413 Payload Too Large
+    str_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(payload, expected_type: "articles", max_body_bytes: byte_len - 1)
+    end
+    str_err.http_status.should eq(HTTP::Status::PAYLOAD_TOO_LARGE)
+    str_err.errors[0].status.should eq("413")
+    str_err.errors[0].code.should eq("payload_too_large")
+    str_err.errors[0].title.should eq("Payload Too Large")
+
+    # Trailing bytes after a valid JSON object are still capped
+    padded_io = IO::Memory.new("#{payload}#{" " * 20}")
+    padded_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(padded_io, max_body_bytes: byte_len + 5)
+    end
+    padded_err.http_status.should eq(HTTP::Status::PAYLOAD_TOO_LARGE)
+
+    # Content-Length exceeding max_body_bytes fails fast without reading request.body
+    unread_io = RaisingReadIO.new
+    too_large_req = HTTP::Request.new(
+      "POST",
+      "/api/articles",
+      headers: HTTP::Headers{"Content-Length" => "500"},
+      body: unread_io,
+    )
+    cl_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(too_large_req, max_body_bytes: 128)
+    end
+    cl_err.http_status.should eq(HTTP::Status::PAYLOAD_TOO_LARGE)
+    unread_io.read_called?.should be_false
+
+    # Streamed body exceeding max_body_bytes is rejected even with missing or spoofed Content-Length
+    counting_io = CountingIO.new(" " * 20_000)
+    spoofed_req = HTTP::Request.new(
+      "POST",
+      "/api/articles",
+      headers: HTTP::Headers{"Content-Length" => "10"},
+      body: counting_io,
+    )
+    stream_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(spoofed_req, max_body_bytes: 64)
+    end
+    stream_err.http_status.should eq(HTTP::Status::PAYLOAD_TOO_LARGE)
+    counting_io.bytes_read.should eq(65)
+
+    # deserialize_linkage also enforces max_body_bytes for String, IO, and HTTP::Request
+    linkage_payload = %({"data":{"type":"people","id":"9"}})
+    linkage_ok = JSONAPI.deserialize_linkage(
+      HTTP::Request.new("PATCH", "/api/articles/1/relationships/author", body: linkage_payload),
+      expected_type: "people",
+      max_body_bytes: linkage_payload.bytesize.to_i64,
+    )
+    linkage_ok.id.should eq("9")
+
+    linkage_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize_linkage(
+        HTTP::Request.new("PATCH", "/api/articles/1/relationships/author", body: linkage_payload),
+        expected_type: "people",
+        max_body_bytes: 10,
+      )
+    end
+    linkage_err.http_status.should eq(HTTP::Status::PAYLOAD_TOO_LARGE)
+
+    linkage_io_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize_linkage(IO::Memory.new(linkage_payload), max_body_bytes: 10)
+    end
+    linkage_io_err.http_status.should eq(HTTP::Status::PAYLOAD_TOO_LARGE)
+
+    # Zero limit rejects non-empty bodies with 413 and empty bodies with 400
+    zero_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(HTTP::Request.new("POST", "/api/articles", body: "{}"), max_body_bytes: 0)
+    end
+    zero_err.http_status.should eq(HTTP::Status::PAYLOAD_TOO_LARGE)
+
+    zero_empty_err = expect_raises(JSONAPI::DeserializationError) do
+      JSONAPI.deserialize(HTTP::Request.new("POST", "/api/articles", body: ""), max_body_bytes: 0)
+    end
+    zero_empty_err.http_status.should eq(HTTP::Status::BAD_REQUEST)
+
+    # Negative limit raises ArgumentError
+    expect_raises(ArgumentError) do
+      JSONAPI.deserialize(payload, max_body_bytes: -1)
+    end
+  end
+end
+
+private class RaisingReadIO < IO
+  getter? read_called = false
+
+  def read(slice : Bytes) : Int32
+    @read_called = true
+    raise "read should not have been called"
+  end
+
+  def write(slice : Bytes) : Nil
+    raise "write not supported"
+  end
+end
+
+private class CountingIO < IO
+  getter bytes_read = 0
+
+  def initialize(content : String)
+    @source = IO::Memory.new(content)
+  end
+
+  def read(slice : Bytes) : Int32
+    count = @source.read(slice)
+    @bytes_read += count
+    count
+  end
+
+  def write(slice : Bytes) : Nil
+    raise "write not supported"
+  end
 end

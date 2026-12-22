@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-22
+
+### Added
+
+- Opt-in `require "jsonapi/spec_helpers"` (`JSONAPI::SpecHelpers`) exposing `validate_document`, `validate_response`, `assert_jsonapi_compliant!`, `assert_document_compliant!`, and reusable HTTP protocol conformance helpers (`assert_unsupported_media_type!`, `assert_not_acceptable!`, `assert_invalid_query_params!`) covering `Content-Type` parameters, `204`/`304` empty bodies, string `errors[].status`, compound-document `{type, id}` uniqueness, full linkage, and relationship linkage documents (`linkage: true`).
+- Optional `max_body_bytes : Int64? = nil` parameter on `JSONAPI.deserialize`, `JSONAPI.deserialize_linkage`, `JSONAPI::Deserializer.parse`, and `JSONAPI::Deserializer.parse_linkage` checking `Content-Length` before reading `request.body`, capping streamed `IO` reads, and raising `JSONAPI::DeserializationError` with `413 Payload Too Large` (`code: "payload_too_large"`) when exceeded.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

@@ -153,9 +153,10 @@ module JSONAPI
       require_id : Bool = false,
       expected_id : (String | Int)? = nil,
       require_attributes : Bool = false,
+      max_body_bytes : Int64? = nil,
     ) : ResourceInput
       parse(
-        read_request_body(request),
+        read_request_body(request, max_body_bytes: max_body_bytes),
         expected_type: expected_type,
         require_id: require_id,
         expected_id: expected_id,
@@ -169,8 +170,10 @@ module JSONAPI
       require_id : Bool = false,
       expected_id : (String | Int)? = nil,
       require_attributes : Bool = false,
+      max_body_bytes : Int64? = nil,
     ) : ResourceInput
-      pull = JSON::PullParser.new(body)
+      source = apply_body_limit(body, max_body_bytes)
+      pull = JSON::PullParser.new(source)
       unless pull.kind.begin_object?
         raise DeserializationError.new("Top-level document must be a JSON object", pointer: "")
       end
@@ -214,16 +217,19 @@ module JSONAPI
     def self.parse_linkage(
       request : HTTP::Request,
       expected_type : String? = nil,
+      max_body_bytes : Int64? = nil,
     ) : RelationshipInput
-      parse_linkage(read_request_body(request), expected_type: expected_type)
+      parse_linkage(read_request_body(request, max_body_bytes: max_body_bytes), expected_type: expected_type)
     end
 
     # Parses a top-level relationship linkage document (`/relationships/*`).
     def self.parse_linkage(
       body : String | IO,
       expected_type : String? = nil,
+      max_body_bytes : Int64? = nil,
     ) : RelationshipInput
-      pull = JSON::PullParser.new(body)
+      source = apply_body_limit(body, max_body_bytes)
+      pull = JSON::PullParser.new(source)
       unless pull.kind.begin_object?
         raise DeserializationError.new("Top-level document must be a JSON object", pointer: "")
       end
@@ -246,7 +252,19 @@ module JSONAPI
       )
     end
 
-    private def self.read_request_body(request : HTTP::Request) : String
+    private BODY_READ_CHUNK_SIZE = 8192
+
+    private def self.read_request_body(
+      request : HTTP::Request,
+      max_body_bytes : Int64? = nil,
+    ) : String
+      if limit = max_body_bytes
+        validate_max_body_bytes!(limit)
+        if content_length = request.headers["Content-Length"]?.try(&.strip.to_i64?)
+          raise payload_too_large_error(limit) if content_length > limit
+        end
+      end
+
       body_io = request.body
       unless body_io
         raise DeserializationError.new(
@@ -256,7 +274,11 @@ module JSONAPI
         )
       end
 
-      raw = body_io.gets_to_end
+      raw = if limit = max_body_bytes
+              read_io_bounded(body_io, limit)
+            else
+              body_io.gets_to_end
+            end
       if raw.blank?
         raise DeserializationError.new(
           "Request body must not be blank",
@@ -265,6 +287,55 @@ module JSONAPI
         )
       end
       raw
+    end
+
+    private def self.apply_body_limit(body : String | IO, max_body_bytes : Int64?) : String | IO
+      return body unless limit = max_body_bytes
+
+      validate_max_body_bytes!(limit)
+      if body.is_a?(String)
+        raise payload_too_large_error(limit) if body.bytesize.to_i64 > limit
+        body
+      else
+        read_io_bounded(body, limit)
+      end
+    end
+
+    private def self.validate_max_body_bytes!(limit : Int64) : Nil
+      raise ArgumentError.new("max_body_bytes must be non-negative") if limit < 0
+    end
+
+    private def self.read_io_bounded(io : IO, limit : Int64) : String
+      output = IO::Memory.new
+      buffer = Bytes.new(BODY_READ_CHUNK_SIZE)
+      total = 0_i64
+
+      loop do
+        to_read = if total >= limit
+                    1
+                  else
+                    remaining = limit - total
+                    remaining < buffer.size ? remaining.to_i32 + 1 : buffer.size
+                  end
+        read_bytes = io.read(buffer[0, to_read])
+        break if read_bytes == 0
+
+        total += read_bytes
+        raise payload_too_large_error(limit) if total > limit
+
+        output.write(buffer[0, read_bytes])
+      end
+
+      output.to_s
+    end
+
+    private def self.payload_too_large_error(limit : Int64) : DeserializationError
+      DeserializationError.new(
+        "Request body exceeds maximum allowed size of #{limit} bytes",
+        http_status: HTTP::Status::PAYLOAD_TOO_LARGE,
+        code: "payload_too_large",
+        title: "Payload Too Large",
+      )
     end
 
     private def self.read_primary_resource(

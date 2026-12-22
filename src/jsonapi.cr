@@ -159,6 +159,7 @@ module JSONAPI
     require_id : Bool = false,
     expected_id : (String | Int)? = nil,
     require_attributes : Bool = false,
+    max_body_bytes : Int64? = nil,
   ) : ResourceInput
     Deserializer.parse(
       body,
@@ -166,6 +167,7 @@ module JSONAPI
       require_id: require_id,
       expected_id: expected_id,
       require_attributes: require_attributes,
+      max_body_bytes: max_body_bytes,
     )
   end
 
@@ -176,6 +178,7 @@ module JSONAPI
     require_id : Bool = false,
     expected_id : (String | Int)? = nil,
     require_attributes : Bool = false,
+    max_body_bytes : Int64? = nil,
   ) : ResourceInput
     Deserializer.parse(
       request,
@@ -183,6 +186,7 @@ module JSONAPI
       require_id: require_id,
       expected_id: expected_id,
       require_attributes: require_attributes,
+      max_body_bytes: max_body_bytes,
     )
   end
 
@@ -190,16 +194,18 @@ module JSONAPI
   def self.deserialize_linkage(
     body : String | IO,
     expected_type : String? = nil,
+    max_body_bytes : Int64? = nil,
   ) : RelationshipInput
-    Deserializer.parse_linkage(body, expected_type: expected_type)
+    Deserializer.parse_linkage(body, expected_type: expected_type, max_body_bytes: max_body_bytes)
   end
 
   # Parses and validates a top-level relationship linkage payload (`/relationships/*`) from an `HTTP::Request`.
   def self.deserialize_linkage(
     request : HTTP::Request,
     expected_type : String? = nil,
+    max_body_bytes : Int64? = nil,
   ) : RelationshipInput
-    Deserializer.parse_linkage(request, expected_type: expected_type)
+    Deserializer.parse_linkage(request, expected_type: expected_type, max_body_bytes: max_body_bytes)
   end
 
   # Parses JSON:API query parameters from an `HTTP::Request`, `URI::Params`, or query string.

@@ -16,7 +16,7 @@ Add `jsonapi` to your `shard.yml`:
 dependencies:
   jsonapi:
     github: spcbeck/jsonapi-crystal
-    version: ~> 0.5.0
+    version: ~> 0.6.0
 ```
 
 Run `shards install`, then define a resource and render a response:
@@ -60,8 +60,9 @@ end
 - **Declarative `JSONAPI::Resource` DSL:** `jsonapi_type` (with `JSONAPI_TYPE` and `self.jsonapi_type`), class-level field metadata (`self.jsonapi_attribute_names`, `self.jsonapi_relationship_names`, `self.jsonapi_field_names`), `jsonapi_id`, `jsonapi_lid`, `jsonapi_attributes` (with automatic `getter?` boolean fallback), `jsonapi_attribute` (`key:`/`method:`/block), `jsonapi_has_one`, `jsonapi_has_many`, `JSONAPI::Relationship` (`links`/`meta`/links-only), and override hooks (`jsonapi_links`, `jsonapi_meta`, `jsonapi_relationship_links`, `jsonapi_relationship_meta`). Works on both `struct` and `class` resources.
 - **High-throughput byte-scanning serializer (`FastWriter`):** Emits JSON:API v1.1 documents (`jsonapi` object with `version`, `ext`, `profile`, `meta`), compound `included` documents deduplicated by `{type, id}` or `{type, lid}`, cycle-safe nested `include` trees, O(1) sparse fieldsets (`fields[...]`), page-number, cursor, and offset pagination `links` (with optional `null` boundary links), ergonomic `meta` values (`JSON::Serializable`, `NamedTuple`, `Hash`, or `JSONAPI.meta`), optional SHA-256 `ETag` / `304 Not Modified` handling (`etag: true`), meta-only responses (`serialize_meta`/`render_meta`), and relationship-only linkage endpoints (`serialize_linkage`/`render_linkage`).
 - **Typed `QueryParams` parser & allowlist validator:** Parses `include`, `fields[...]`, `sort`, `filter[...]`, and `page[...]` directly from `HTTP::Request`, with `allowed_page_params` validation and optional `strict_params: true` rejection for unknown §9.5 reserved query parameters.
-- **Streaming `Deserializer` & structured `Error` helpers:** Single-pass `JSON::PullParser` parsing incoming JSON:API `POST`/`PATCH` bodies (from `String`, `IO`, or `HTTP::Request`) and `/relationships/*` linkage (`deserialize_linkage`), including `require_attributes: true`, v1.1 `lid` local identifiers, zero-double-parse `attributes_as(T)`, and convenience constructors (`JSONAPI::Error.not_found`, `.unauthorized`, `.forbidden`, `.conflict`, `.unprocessable`, `.too_many_requests`, `.internal_error`).
+- **Streaming `Deserializer` & structured `Error` helpers:** Single-pass `JSON::PullParser` parsing incoming JSON:API `POST`/`PATCH` bodies (from `String`, `IO`, or `HTTP::Request`) and `/relationships/*` linkage (`deserialize_linkage`), including optional `max_body_bytes` caps (`413 Payload Too Large`), `require_attributes: true`, v1.1 `lid` local identifiers, zero-double-parse `attributes_as(T)`, and convenience constructors (`JSONAPI::Error.not_found`, `.unauthorized`, `.forbidden`, `.conflict`, `.unprocessable`, `.too_many_requests`, `.internal_error`).
 - **JSON:API §6.2 `MediaTypeHandler`:** Enforces `415 Unsupported Media Type` and `406 Not Acceptable` content negotiation (allowing `ext` and `profile` parameters per v1.1) and sets `Content-Type: application/vnd.api+json`.
+- **Opt-in `jsonapi/spec_helpers`:** Validates documents, responses, compound-document uniqueness and full linkage, `406`/`415` negotiation, and query-parameter error responses in Crystal specs.
 
 ## Usage
 
@@ -121,12 +122,19 @@ private struct ArticleAttrs
   getter status : String?
 end
 
-input = JSONAPI.deserialize(context.request, expected_type: "articles", require_attributes: true)
+input = JSONAPI.deserialize(
+  context.request,
+  expected_type: "articles",
+  require_attributes: true,
+  max_body_bytes: 1_048_576,
+)
 # For PATCH /articles/:id, also enforce JSON:API §10.2 ID matching (409 Conflict on mismatch):
 # input = JSONAPI.deserialize(context.request, expected_type: "articles", expected_id: article_id)
 attrs = input.attributes_as(ArticleAttrs)
 author_id = input.relationship_id("author")
 ```
+
+Passing `max_body_bytes` rejects oversized `Content-Length` headers before reading `request.body` and caps streamed reads across `String`, `IO`, and `HTTP::Request` inputs (including `deserialize_linkage`), raising `JSONAPI::DeserializationError` with `413 Payload Too Large` and code `"payload_too_large"`.
 
 ### 3. No-ORM Relationship Linkage (`JSONAPI::ResourceRef`)
 
@@ -187,6 +195,38 @@ server = HTTP::Server.new([
       </html>
       HTML
   end
+end
+```
+
+### 6. Spec Conformance Helpers (Opt-In)
+
+Require `jsonapi/spec_helpers` in your specs to validate JSON:API v1.1 responses, documents, compound-document `{type, id}` uniqueness, full linkage, and HTTP protocol rules (`415`, `406`, and invalid query parameters):
+
+```crystal
+require "jsonapi/spec_helpers"
+
+# Validate a parsed JSON::Any or raw JSON String document
+violations = JSONAPI::SpecHelpers.validate_document(json_body, require_full_linkage: true)
+JSONAPI::SpecHelpers.assert_document_compliant!(json_body, require_full_linkage: true)
+
+# Validate an HTTP::Client::Response (or any object with #status, #headers, #body)
+res_violations = JSONAPI::SpecHelpers.validate_response(response, require_full_linkage: true)
+JSONAPI::SpecHelpers.assert_jsonapi_compliant!(response, require_full_linkage: true)
+
+# Reusable HTTP protocol conformance checks
+JSONAPI::SpecHelpers.assert_unsupported_media_type!("/api/articles") do |method, path, headers, body|
+  dispatch(app, method, path, headers: headers, body: body)
+end
+
+JSONAPI::SpecHelpers.assert_not_acceptable!("/api/articles") do |method, path, headers, body|
+  dispatch(app, method, path, headers: headers, body: body)
+end
+
+JSONAPI::SpecHelpers.assert_invalid_query_params!([
+  {"/api/articles?foo=bar", "foo"},
+  {"/api/articles?include=bogus", "include"},
+]) do |method, path, headers, body|
+  dispatch(app, method, path, headers: headers, body: body)
 end
 ```
 
